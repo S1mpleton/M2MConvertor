@@ -7,6 +7,8 @@
 #include <QJsonObject>
 #include <QPointF>
 #include <QVector>
+#include <functional>
+#include <optional>
 
 class GraphEdgeItem;
 class GraphVertexItem;
@@ -34,6 +36,7 @@ public:
     void clearGraph();
     void createVertex();
     void deleteLastVertex();
+    void setEditGuard(std::function<bool()> guard);
 
     QVector<GraphVertexData> vertices() const;
     QVector<GraphEdgeData> edges() const;
@@ -45,6 +48,7 @@ signals:
 
 protected:
     void mousePressEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
     void changeEvent(QEvent* event) override;
     void drawBackground(QPainter* painter, const QRectF& rect) override;
@@ -53,6 +57,13 @@ private:
     friend class GraphEdgeItem;
     friend class GraphVertexItem;
 
+    struct GraphLayout {
+        QVector<QPointF> positions;
+        QVector<QPointF> offsets;
+    };
+
+    GraphLayout graphLayout() const;
+    bool prepareEdit();
     GraphVertexItem* vertexAt(const QPoint& viewportPosition) const;
     GraphVertexItem* selectedVertex() const;
     GraphEdgeItem* createEdge(GraphVertexItem* from, GraphVertexItem* to,
@@ -70,6 +81,8 @@ private:
     QGraphicsScene* m_scene;
     QVector<GraphVertexItem*> m_vertices;
     QVector<GraphEdgeItem*> m_edges;
+    std::function<bool()> m_editGuard;
+    std::optional<GraphLayout> m_layoutBeforeDrag;
     AutomatonKind m_kind = AutomatonKind::Mealy;
     int m_nextVertexId = 1;
 };

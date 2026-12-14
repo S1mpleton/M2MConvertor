@@ -52,6 +52,8 @@
 namespace {
 constexpr int kLandingPage = 0;
 constexpr int kWorkspacePage = 1;
+constexpr auto kClearLaterSteps = QT_TRANSLATE_NOOP("MainWindow",
+    "При изменении этого этапа данные всех последующих этапов будут удалены.");
 
 QString automatonSummary(const Automaton& automaton) {
     return QCoreApplication::translate("Report", "%1: %2 состояний, %3 входов, %4 выходов, %5 переходов")
@@ -201,12 +203,21 @@ QWidget* MainWindow::createWorkspacePage() {
     connect(m_nextStepButton, &QPushButton::clicked, this, &MainWindow::nextStep);
     connect(m_workflowTabs, &QTabWidget::currentChanged, this, &MainWindow::updateNavigation);
     connect(back, &QPushButton::clicked, this, &MainWindow::returnToLanding);
-    connect(m_sourceEditor, &AutomatonEditor::completedChanged, this, [this](bool complete) {
-        if (!complete) m_targetEditor->resetEditor();
-        updateWorkflowState();
+    m_sourceEditor->setEditConfirmation([this](bool hasLaterInput) {
+        return confirmStepChange(hasLaterInput || m_targetEditor->hasInput() || hasReportInput());
     });
+    m_targetEditor->setEditConfirmation([this](bool hasLaterInput) {
+        return confirmStepChange(hasLaterInput || hasReportInput());
+    });
+    connect(m_sourceEditor, &AutomatonEditor::answersEdited, this, [this] {
+        if (m_targetEditor->hasInput()) m_targetEditor->resetEditor();
+        clearReport();
+    });
+    connect(m_targetEditor, &AutomatonEditor::answersEdited, this, &MainWindow::clearReport);
+    connect(m_sourceEditor, &AutomatonEditor::completedChanged,
+            this, &MainWindow::updateWorkflowState);
     connect(m_targetEditor, &AutomatonEditor::completedChanged,
-            this, [this] { updateWorkflowState(); });
+            this, &MainWindow::updateWorkflowState);
     return page;
 }
 
@@ -359,7 +370,7 @@ bool MainWindow::loadArchive(const QString& path, bool showErrors) {
         if (showErrors) showResult(missing); else Logger::instance().log(missing);
         return false;
     }
-    if (!confirmUnsavedChanges()) return false;
+    if (!confirmUnsavedChanges(true)) return false;
     applyArchive(path, variants);
     if (showErrors) showResult(result); else Logger::instance().log(result);
     return true;
@@ -394,6 +405,9 @@ void MainWindow::applyArchive(const QString& path, const QList<TrainingVariant>&
     m_introCompleted = false;
     m_saveAction->setEnabled(false);
     m_saveAsAction->setEnabled(false);
+    m_sourceEditor->resetEditor();
+    m_targetEditor->resetEditor();
+    clearReport();
     const auto direction = selectedDirection();
     const auto first = std::find_if(variants.cbegin(), variants.cend(), [&](const auto& variant) {
         return direction && variant.direction == *direction;
@@ -470,8 +484,7 @@ bool MainWindow::setupWorkspace(const TrainingVariant& variant) {
     m_sourceEditor->setTask(variant, variant.sourceKind());
     m_targetEditor->setTask(variant, variant.targetKind());
     m_workflowTabs->setCurrentIndex(0);
-    m_teacherName->clear(); m_studentName->clear();
-    m_group->clear(); m_recordBook->clear();
+    clearReport();
     m_saveAction->setEnabled(true); m_saveAsAction->setEnabled(true);
     refreshTexts();
     updateWorkflowState();
@@ -495,7 +508,11 @@ void MainWindow::continueWork() {
         return;
     }
     if (!(m_hasVariant && m_currentVariant.number == number && m_currentVariant.direction == *direction)) {
-        if (!confirmUnsavedChanges() || !setupWorkspace(*found)) return;
+        if (!confirmUnsavedChanges(true)) {
+            if (m_hasVariant) m_variantNumber->setValue(m_currentVariant.number);
+            return;
+        }
+        if (!setupWorkspace(*found)) return;
         m_progressPath.clear();
         m_introCompleted = true;
         m_savedWorkState = workSnapshot();
@@ -518,9 +535,12 @@ void MainWindow::refreshVariantInfo() {
     const auto direction = selectedDirection().value_or(ConversionDirection::MooreToMealy);
     const bool moore = direction == ConversionDirection::MooreToMealy;
     m_startSplitter->setHintTitle(UiText::presentationTitle(moore));
-    UiText::bind(m_workInstructions, "text", moore
+    const auto task = UiText::text(moore
         ? QT_TRANSLATE_NOOP("App", "Преобразовать частично заданный автомат Мура, представленный в теоретико-множественной форме, в эквивалентный ему автомат Мили.")
         : QT_TRANSLATE_NOOP("App", "Преобразовать частично заданный автомат Мили, представленный в теоретико-множественной форме, в эквивалентный ему автомат Мура."));
+    m_workInstructions->setText(task + QStringLiteral("\n\n") +
+        UiText::text(QT_TRANSLATE_NOOP("App", "При вводе данных используйте только латинские буквы (английский алфавит).")));
+    m_workInstructions->refreshHeight();
     m_workflowTabs->setTabText(1, UiText::text(moore ? QT_TRANSLATE_NOOP("App", "Автомат Мура") : QT_TRANSLATE_NOOP("App", "Автомат Мили")));
     m_workflowTabs->setTabText(2, UiText::text(moore ? QT_TRANSLATE_NOOP("App", "Автомат Мили") : QT_TRANSLATE_NOOP("App", "Автомат Мура")));
 }
@@ -625,14 +645,44 @@ bool MainWindow::hasUnsavedChanges() const {
     return m_hasVariant && workSnapshot() != m_savedWorkState;
 }
 
-bool MainWindow::confirmUnsavedChanges() {
+bool MainWindow::confirmStepChange(bool hasLaterInput) {
+    if (!hasLaterInput) return true;
+    QMessageBox box(QMessageBox::Warning, tr("Изменение этапа"), tr(kClearLaterSteps),
+        QMessageBox::Yes | QMessageBox::Cancel, this);
+    box.setObjectName("stepChangeDialog");
+    box.button(QMessageBox::Yes)->setText(UiText::text(QT_TRANSLATE_NOOP("App", "Продолжить")));
+    box.button(QMessageBox::Cancel)->setText(tr("Отмена"));
+    box.setDefaultButton(QMessageBox::Cancel);
+    box.setEscapeButton(QMessageBox::Cancel);
+    return box.exec() == QMessageBox::Yes;
+}
+
+QList<QLineEdit*> MainWindow::reportFields() const {
+    return {m_teacherName, m_studentName, m_group, m_recordBook};
+}
+
+bool MainWindow::hasReportInput() const {
+    const auto fields = reportFields();
+    return std::any_of(fields.cbegin(), fields.cend(), [](const QLineEdit* field) {
+        return !field->text().isEmpty();
+    });
+}
+
+void MainWindow::clearReport() {
+    for (auto* field : reportFields()) field->clear();
+}
+
+bool MainWindow::confirmUnsavedChanges(bool replacingVariant) {
     commitPendingInput();
-    if (!hasUnsavedChanges()) return true;
+    const bool clearsLaterInput = replacingVariant && m_hasVariant &&
+        (m_sourceEditor->hasInput() || m_targetEditor->hasInput() || hasReportInput());
+    if (!hasUnsavedChanges()) return confirmStepChange(clearsLaterInput);
     QMessageBox box(QMessageBox::Warning, tr("Несохранённые изменения"),
         tr("В работе есть несохранённые изменения. Сохранить их перед продолжением?"),
         QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, this);
     box.setObjectName("unsavedChangesDialog");
-    box.setInformativeText(tr("Если продолжить без сохранения, изменения будут потеряны."));
+    box.setInformativeText(clearsLaterInput ? tr(kClearLaterSteps)
+        : tr("Если продолжить без сохранения, изменения будут потеряны."));
     box.button(QMessageBox::Save)->setText(tr("Сохранить"));
     box.button(QMessageBox::Discard)->setText(tr("Не сохранять"));
     box.button(QMessageBox::Cancel)->setText(tr("Отмена"));
@@ -748,8 +798,7 @@ bool MainWindow::restoreProgress(const QJsonObject& data, const QString& progres
 
 void MainWindow::createReport() {
     if (!m_targetEditor->completed()) return;
-    const QList<QLineEdit*> required = {m_teacherName, m_studentName, m_group, m_recordBook};
-    for (QLineEdit* edit : required) {
+    for (auto* edit : reportFields()) {
         if (edit->text().trimmed().isEmpty()) {
             showResult(Result::error(Message(QT_TRANSLATE_NOOP("Result", "Заполните все поля отчёта.")), ResultCategory::Report));
             edit->setFocus();

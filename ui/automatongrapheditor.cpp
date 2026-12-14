@@ -238,7 +238,6 @@ protected:
             ? m_from->scenePos()
             : (m_from->scenePos() + m_to->scenePos()) / 2.0;
         setControlOffset(event->scenePos() - base);
-        m_owner->graphChanged();
         event->accept();
     }
     void mouseReleaseEvent(QGraphicsSceneMouseEvent* event) override {
@@ -279,7 +278,6 @@ QVariant GraphVertexItem::itemChange(GraphicsItemChange change,
             kVertexInset, kVertexInset, -kVertexInset, -kVertexInset));
     if (change == ItemPositionHasChanged) {
         for (GraphEdgeItem* edge : std::as_const(m_edges)) edge->updateGeometry();
-        m_owner->graphChanged();
     }
     return QGraphicsEllipseItem::itemChange(change, value);
 }
@@ -311,6 +309,7 @@ void AutomatonGraphEditor::clearGraph() {
 }
 
 void AutomatonGraphEditor::clearItems() {
+    m_layoutBeforeDrag.reset();
     m_vertices.clear();
     m_edges.clear();
     m_scene->clear();
@@ -333,7 +332,7 @@ QPointF AutomatonGraphEditor::nextVertexPosition() const {
 
 void AutomatonGraphEditor::createVertex() {
     const auto label = nextVertexLabel();
-    if (label.isEmpty()) return;
+    if (label.isEmpty() || !prepareEdit()) return;
     auto* vertex = new GraphVertexItem(this, m_nextVertexId++, label);
     vertex->setPos(nextVertexPosition());
     m_scene->addItem(vertex);
@@ -411,8 +410,18 @@ void AutomatonGraphEditor::removeVertex(GraphVertexItem* vertex) {
 }
 
 void AutomatonGraphEditor::deleteLastVertex() {
-    if (!m_vertices.isEmpty()) removeVertex(m_vertices.last());
+    if (!m_vertices.isEmpty() && prepareEdit()) removeVertex(m_vertices.last());
     setFocus();
+}
+
+void AutomatonGraphEditor::setEditGuard(std::function<bool()> guard) {
+    m_editGuard = std::move(guard);
+}
+
+bool AutomatonGraphEditor::prepareEdit() {
+    if (m_editGuard && !m_editGuard()) return false;
+    m_layoutBeforeDrag.reset();
+    return true;
 }
 
 namespace {
@@ -432,11 +441,13 @@ void AutomatonGraphEditor::editVertex(GraphVertexItem* vertex) {
     if (m_kind == AutomatonKind::Mealy) return; // State names are fixed by the task.
     bool accepted = false;
     const auto state = statePart(vertex->label());
+    const auto previous = vertex->label().section('/', 1).trimmed();
     const QString value = editText(this, tr("Выходы состояния %1").arg(state),
         tr("Пример ввода: «y0», «y1, y2», «-»"),
-        vertex->label().section('/', 1).trimmed(), &accepted);
-    if (accepted) {
-        vertex->setLabel(state + QStringLiteral(" / ") + (value.trimmed().isEmpty() ? QStringLiteral("-") : value));
+        previous, &accepted).trimmed();
+    const auto outputs = value.isEmpty() ? QStringLiteral("-") : value;
+    if (accepted && outputs != previous && prepareEdit()) {
+        vertex->setLabel(state + QStringLiteral(" / ") + outputs);
         emit graphChanged();
     }
 }
@@ -447,9 +458,10 @@ void AutomatonGraphEditor::editEdge(GraphEdgeItem* edge) {
         ? tr("Пример ввода: «x1 / y1», «x1 / -; x2 / y2», «-»")
         : tr("Пример ввода: «x0», «x1, x2», «-»");
     const QString value = editText(this, tr("Подпись дуги"), hint,
-        edge->label(), &accepted);
-    if (accepted) {
-        edge->setLabel(value.trimmed().isEmpty() ? QStringLiteral("-") : value);
+        edge->label(), &accepted).trimmed();
+    const auto label = value.isEmpty() ? QStringLiteral("-") : value;
+    if (accepted && label != edge->label() && prepareEdit()) {
+        edge->setLabel(label);
         emit graphChanged();
     }
 }
@@ -460,16 +472,42 @@ void AutomatonGraphEditor::mousePressEvent(QMouseEvent* event) {
         GraphVertexItem* source = selectedVertex();
         GraphVertexItem* target = vertexAt(event->position().toPoint());
         if (source && target) {
-            GraphEdgeItem* edge = createEdge(source, target);
-            m_scene->clearSelection();
-            edge->setSelected(true);
+            if (prepareEdit()) {
+                GraphEdgeItem* edge = createEdge(source, target);
+                m_scene->clearSelection();
+                edge->setSelected(true);
+            }
             event->accept();
             setFocus();
             return;
         }
     }
     QGraphicsView::mousePressEvent(event);
+    if (event->button() == Qt::LeftButton && m_scene->mouseGrabberItem())
+        m_layoutBeforeDrag = graphLayout();
     setFocus();
+}
+
+AutomatonGraphEditor::GraphLayout AutomatonGraphEditor::graphLayout() const {
+    GraphLayout layout;
+    for (const auto* vertex : m_vertices) layout.positions.append(vertex->pos());
+    for (const auto* edge : m_edges) layout.offsets.append(edge->controlOffset());
+    return layout;
+}
+
+void AutomatonGraphEditor::mouseReleaseEvent(QMouseEvent* event) {
+    QGraphicsView::mouseReleaseEvent(event);
+    if (event->button() != Qt::LeftButton || !m_layoutBeforeDrag) return;
+    const auto before = std::exchange(m_layoutBeforeDrag, std::nullopt);
+    const auto current = graphLayout();
+    if (current.positions == before->positions && current.offsets == before->offsets) return;
+    if (prepareEdit()) {
+        emit graphChanged();
+        return;
+    }
+    // Restore the drawing in place so Cancel also preserves the zoom, scroll and selection.
+    for (int i = 0; i < m_vertices.size(); ++i) m_vertices[i]->setPos(before->positions[i]);
+    for (int i = 0; i < m_edges.size(); ++i) m_edges[i]->setControlOffset(before->offsets[i]);
 }
 
 void AutomatonGraphEditor::keyPressEvent(QKeyEvent* event) {
@@ -481,7 +519,7 @@ void AutomatonGraphEditor::keyPressEvent(QKeyEvent* event) {
             if (selected.isEmpty()) deleteLastVertex();
             for (QGraphicsItem* item : selected) {
                 if (auto* edge = dynamic_cast<GraphEdgeItem*>(item)) {
-                    removeEdge(edge);
+                    if (prepareEdit()) removeEdge(edge);
                     break;
                 }
             }

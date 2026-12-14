@@ -26,6 +26,7 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QPixmap>
+#include <QScopedValueRollback>
 #include <QStyle>
 #include <QTableWidget>
 #include <QTabWidget>
@@ -33,17 +34,14 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
+#include <utility>
+
 namespace {
 QString cellText(const QTableWidget* table, int row, int column) {
     const QTableWidgetItem* item = table->item(row, column);
     return item ? item->text().trimmed() : QString();
 }
 
-void ensureItems(QTableWidget* table) {
-    for (int row = 0; row < table->rowCount(); ++row)
-        for (int column = 0; column < table->columnCount(); ++column)
-            if (!table->item(row, column)) table->setItem(row, column, new QTableWidgetItem("-"));
-}
 WorkScrollArea* scrollWork(QWidget* content) {
     return new WorkScrollArea(content);
 }
@@ -58,6 +56,22 @@ void commitCellEditor(QTableWidget* table) {
     }
 }
 }
+
+class AutomatonEditor::AnswerCell : public QTableWidgetItem {
+public:
+    AnswerCell(const QString& text, AutomatonEditor* editor, Stage stage)
+        : QTableWidgetItem(text), m_editor(editor), m_stage(stage) {}
+
+    void setData(int role, const QVariant& value) override {
+        if ((role == Qt::EditRole || role == Qt::DisplayRole) && value != data(role) &&
+            tableWidget() && !m_editor->prepareEdit(m_stage)) return;
+        QTableWidgetItem::setData(role, value);
+    }
+
+private:
+    AutomatonEditor* m_editor;
+    Stage m_stage;
+};
 
 AutomatonEditor::AutomatonEditor(QWidget* parent) : QWidget(parent) {
     auto* layout = new QVBoxLayout(this);
@@ -78,6 +92,7 @@ AutomatonEditor::AutomatonEditor(QWidget* parent) : QWidget(parent) {
     }
     for (auto* reference : {m_matrixReference, m_graphReference})
         reference->setItemDelegate(new PlainCellDelegate(reference));
+    updateInstructions();
     m_ready = true;
     resizeMatrixHeaders();
 }
@@ -165,12 +180,7 @@ QWidget* AutomatonEditor::createTablePage() {
         counts[row]->setMaximumWidth(fontMetrics().horizontalAdvance("000000") + 32);
         form->addWidget(label, row, 0);
         form->addWidget(counts[row], row, 1);
-        connect(counts[row], &QSpinBox::valueChanged, this, [this] {
-            if (m_loading) return;
-            m_tableConfigured = false;
-            updateTableMode();
-            invalidateFromTable();
-        });
+        watchNumber(counts[row], Stage::Table);
     }
     auto* build = UiText::make<QPushButton>(QT_TRANSLATE_NOOP("App", "Принять"));
     build->setObjectName("configureTableButton");
@@ -208,10 +218,9 @@ QWidget* AutomatonEditor::createTablePage() {
     m_transitionTable->verticalHeader()->hide();
     m_transitionTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     layout->addWidget(m_transitionTable, 1);
-    auto* hint = new WrappingLabel;
-    UiText::bind(hint, "text", QT_TRANSLATE_NOOP("App", "Мили: ячейка «следующее состояние / выход1, выход2». "
-        "Мура: выходы над состояниями. Введите входы x0…x9 слева; «-» означает отсутствие перехода или выхода."));
-    layout->addWidget(hint);
+    m_tableInstructions = new WrappingLabel;
+    m_tableInstructions->setObjectName("tableInstructions");
+    layout->addWidget(m_tableInstructions);
     auto* body = new QWidget;
     auto* bodyLayout = new QVBoxLayout(body);
     bodyLayout->setContentsMargins(0, 0, 0, 0);
@@ -231,7 +240,6 @@ QWidget* AutomatonEditor::createTablePage() {
     connect(build, &QPushButton::clicked, this, &AutomatonEditor::configureTableFromCounts);
     connect(change, &QPushButton::clicked, this, &AutomatonEditor::changeTableCounts);
     connect(m_clearTableButton, &QPushButton::clicked, this, &AutomatonEditor::clearTable);
-    connect(m_transitionTable, &QTableWidget::itemChanged, this, [this] { invalidateFromTable(); });
     m_assignmentPanel = new HintSplitter(UiText::presentationTitle(true), m_assignmentImage, work, "tableAssignment");
     outer->addWidget(m_assignmentPanel, 1);
     updateTableMode();
@@ -262,6 +270,7 @@ QWidget* AutomatonEditor::createMatrixPage() {
     m_matrixDimension->setRange(0, 999999);
     m_matrixDimension->setObjectName("matrixDimensionEdit");
     m_matrixDimension->setMaximumWidth(fontMetrics().horizontalAdvance("000000") + 28);
+    watchNumber(m_matrixDimension, Stage::Matrix);
     UiText::bind(m_matrixDimension, "accessibleName", QT_TRANSLATE_NOOP("App", "Размерность матрицы"));
     auto* create = UiText::make<QPushButton>(QT_TRANSLATE_NOOP("App", "Принять"));
     create->setObjectName("configureMatrixButton");
@@ -300,11 +309,9 @@ QWidget* AutomatonEditor::createMatrixPage() {
     tables->addWidget(m_outputCaption);
     tables->addWidget(m_matrixOutputs, 1);
     contentLayout->addLayout(tables, 1);
-    auto* hint = new WrappingLabel;
-    UiText::bind(hint, "text", QT_TRANSLATE_NOOP("App", "В каждой ячейке укажите метки дуг через «;». Для Мили: «вход / выход1,выход2»; "
-        "для Мура: «x1, x2». Строка — откуда, столбец — куда. Выходы Мура заполните в таблице справа."));
-    hint->setWordWrap(true);
-    contentLayout->addWidget(hint);
+    m_matrixInstructions = new WrappingLabel;
+    m_matrixInstructions->setObjectName("matrixInstructions");
+    contentLayout->addWidget(m_matrixInstructions);
     auto* accept = UiText::make<QPushButton>(QT_TRANSLATE_NOOP("App", "Принять матрицу"));
     m_acceptMatrixButton = accept;
     accept->setEnabled(false);
@@ -322,8 +329,6 @@ QWidget* AutomatonEditor::createMatrixPage() {
     connect(m_matrixDimension->findChild<QLineEdit*>(), &QLineEdit::returnPressed,
             this, &AutomatonEditor::configureMatrix);
     connect(accept, &QPushButton::clicked, this, &AutomatonEditor::acceptMatrix);
-    connect(m_matrixTable, &QTableWidget::itemChanged, this, [this] { invalidateFromMatrix(); });
-    connect(m_matrixOutputs, &QTableWidget::itemChanged, this, [this] { invalidateFromMatrix(); });
     auto* actions = new ActionBar;
     actions->addWidget(accept);
     layout->addWidget(actions);
@@ -358,6 +363,7 @@ QWidget* AutomatonEditor::createGraphPage() {
     bodyLayout->setContentsMargins(0, 0, 0, 0);
     bodyLayout->setSpacing(8);
     m_graphEditor = new AutomatonGraphEditor;
+    m_graphEditor->setEditGuard([this] { return prepareEdit(Stage::Graph); });
     m_graphEditor->setObjectName(QStringLiteral("interactiveGraphEditor"));
     m_graphEditor->setMinimumHeight(120);
     remove->setEnabled(false);
@@ -367,13 +373,9 @@ QWidget* AutomatonEditor::createGraphPage() {
         remove->setEnabled(count > 0);
     });
     bodyLayout->addWidget(m_graphEditor, 1);
-    auto* hint = new WrappingLabel;
-    hint->setObjectName("graphInstructions");
-    UiText::bind(hint, "text", QT_TRANSLATE_NOOP("App", "Двойной щелчок изменяет выходы вершины Мура или подпись дуги. Выберите исходную вершину, "
-        "затем удерживайте Ctrl и щёлкните по конечной вершине — появится дуга. "
-        "Backspace/Delete удаляет последнюю вершину (выбранную дугу можно удалить отдельно)."));
-    hint->setWordWrap(true);
-    bodyLayout->addWidget(hint);
+    m_graphInstructions = new WrappingLabel;
+    m_graphInstructions->setObjectName("graphInstructions");
+    bodyLayout->addWidget(m_graphInstructions);
     layout->addWidget(scrollWork(body), 1);
     auto* accept = UiText::make<QPushButton>(QT_TRANSLATE_NOOP("App", "Принять граф"));
     accept->setObjectName("acceptGraphButton");
@@ -383,8 +385,6 @@ QWidget* AutomatonEditor::createGraphPage() {
     connect(remove, &QPushButton::clicked, m_graphEditor,
             &AutomatonGraphEditor::deleteLastVertex);
     connect(accept, &QPushButton::clicked, this, &AutomatonEditor::acceptGraph);
-    connect(m_graphEditor, &AutomatonGraphEditor::graphChanged,
-            this, &AutomatonEditor::invalidateGraph);
     auto* actions = new ActionBar;
     actions->addWidget(accept);
     layout->addWidget(actions);
@@ -397,6 +397,7 @@ void AutomatonEditor::setTask(const TrainingVariant& task, AutomatonKind kind) {
     m_task = task;
     m_assignmentPanel->setHintTitle(UiText::presentationTitle(task.sourceKind() == AutomatonKind::Moore));
     m_editorKind = kind;
+    updateInstructions();
     m_countStates->setObjectName(kind == AutomatonKind::Moore ? "mooreStateCount" : "mealyStateCount");
     m_countInputs->setObjectName(kind == AutomatonKind::Moore ? "mooreInputCount" : "mealyInputCount");
     m_countOutputs->setObjectName(kind == AutomatonKind::Moore ? "mooreOutputCount" : "mealyOutputCount");
@@ -406,6 +407,27 @@ void AutomatonEditor::setTask(const TrainingVariant& task, AutomatonKind kind) {
     m_matrixOutputs->setVisible(kind == AutomatonKind::Moore);
     m_outputCaption->setVisible(kind == AutomatonKind::Moore);
     m_assignmentImage->setImageData(task.diagram);
+}
+
+void AutomatonEditor::updateInstructions() {
+    const bool moore = m_editorKind == AutomatonKind::Moore;
+    UiText::bind(m_tableInstructions, "text", moore
+        ? QT_TRANSLATE_NOOP("App", "Введите входы x0…x9 в левом столбце, а выходы — над состояниями. "
+            "В ячейках укажите следующие состояния. Символ «-» означает отсутствие перехода или выхода.")
+        : QT_TRANSLATE_NOOP("App", "Введите входы x0…x9 в левом столбце. Укажите переход в формате «a1 / y0,y2». "
+            "Используйте «-/-», если перехода нет, и «a1/-» для перехода без выхода."));
+    UiText::bind(m_matrixInstructions, "text", moore
+        ? QT_TRANSLATE_NOOP("App", "В ячейке укажите входы, например «x1, x2». "
+            "Строка соответствует исходному состоянию, столбец — конечному. Выходы заполните в таблице Y справа.")
+        : QT_TRANSLATE_NOOP("App", "В ячейке укажите метки дуг, например «x1 / y0; x2 / -». Разделяйте метки точкой с запятой. "
+            "Строка соответствует исходному состоянию, столбец — конечному."));
+    UiText::bind(m_graphInstructions, "text", moore
+        ? QT_TRANSLATE_NOOP("App", "Дважды щёлкните по вершине, чтобы изменить её выходы, или по дуге, чтобы указать входы. "
+            "Для создания дуги выберите исходную вершину и щёлкните по конечной с Ctrl. "
+            "Backspace или Delete удаляет последнюю вершину или выделенную дугу.")
+        : QT_TRANSLATE_NOOP("App", "Дважды щёлкните по дуге, чтобы указать вход и выходы. "
+            "Для создания дуги выберите исходную вершину и щёлкните по конечной с Ctrl. "
+            "Backspace или Delete удаляет последнюю вершину или выделенную дугу."));
 }
 
 void AutomatonEditor::resetEditor() {
@@ -419,12 +441,10 @@ void AutomatonEditor::resetEditor() {
     m_tableContent->hide();
     updateTableMode();
     resetMatrix();
-    m_matrixReference->setRowCount(0);
-    m_matrixReference->setColumnCount(0);
-    m_graphReference->setRowCount(0);
-    m_graphReference->setColumnCount(0);
+    clearReferences();
     m_graphEditor->clearGraph();
     m_tableAccepted = m_matrixAccepted = m_graphAccepted = false;
+    m_tableAutomaton = m_matrixAutomaton = m_graphAutomaton = {};
     m_tabs->setTabEnabled(1, false);
     m_tabs->setTabEnabled(2, false);
     m_tabs->setCurrentIndex(0);
@@ -451,13 +471,16 @@ void AutomatonEditor::configureTable() {
     for (int row = 0; row < m_transitionTable->rowCount(); ++row) {
         for (int col = 0; col < m_transitionTable->columnCount(); ++col) {
             const bool editable = row >= firstInputRow() || (moore && row == 1 && col > 0);
-            auto* item = new QTableWidgetItem(editable ? (!moore && row >= firstInputRow() && col > 0 ? "-/-" : "-") : "");
-            if (row >= firstInputRow() && col == 0) item->setText("");
-            item->setTextAlignment(Qt::AlignCenter);
-            if (!editable) {
+            QTableWidgetItem* item;
+            if (editable) {
+                const QString value = col == 0 ? QString() : (moore ? QStringLiteral("-") : QStringLiteral("-/-"));
+                item = new AnswerCell(value, this, Stage::Table);
+            } else {
+                item = new QTableWidgetItem;
                 item->setFlags(Qt::ItemIsEnabled);
                 QFont font = item->font(); font.setBold(true); item->setFont(font);
             }
+            item->setTextAlignment(Qt::AlignCenter);
             m_transitionTable->setItem(row, col, item);
         }
     }
@@ -509,14 +532,12 @@ void AutomatonEditor::changeTableCounts() {
     m_transitionTable->setFocus();
     m_tableConfigured = false;
     updateTableMode();
-    invalidateFromTable();
     m_countStates->setFocus();
 }
 
 void AutomatonEditor::clearTable() {
-    if (m_transitionTable->rowCount() == 0) return;
+    if (m_transitionTable->rowCount() == 0 || !prepareEdit(Stage::Table)) return;
     configureTable();
-    invalidateFromTable();
     showFeedback(Message(QT_TRANSLATE_NOOP("Result", "Таблица очищена.")), true, 0);
 }
 
@@ -543,7 +564,7 @@ QSet<int> AutomatonEditor::parseOutputs(const QString& text,
 }
 
 bool AutomatonEditor::readTable(Automaton* result, Message* error) const {
-    if (!result || !m_tableConfigured) return false;
+    if (!result || !countsMatch() || m_transitionTable->rowCount() == 0) return false;
     Automaton parsed;
     parsed.kind = m_editorKind;
     parsed.states = ReactionChecker::stateNames(m_task.counts(m_editorKind).states);
@@ -612,7 +633,8 @@ bool AutomatonEditor::readTable(Automaton* result, Message* error) const {
     return true;
 }
 
-void AutomatonEditor::fillEmptyCells(QTableWidget* table) const {
+void AutomatonEditor::fillEmptyCells(QTableWidget* table) {
+    const QScopedValueRollback loading(m_loading, true);
     const QSignalBlocker blocker(table);
     for (int row = 0; row < table->rowCount(); ++row) {
         for (int col = 0; col < table->columnCount(); ++col) {
@@ -646,13 +668,11 @@ void AutomatonEditor::acceptTable() {
     const Result check = checkCandidate(actual);
     emit feedbackRequested(check.withContext(validationContext(0)).studentFacing());
     if (!check.ok()) return;
-    const bool alreadyAccepted = m_tableAccepted;
     m_tableAutomaton = actual;
     m_tableAccepted = true;
     m_tabs->setTabEnabled(1, true);
     updateReference(m_matrixReference);
     updateReference(m_graphReference);
-    if (!alreadyAccepted) resetMatrix();
     m_tabs->setCurrentIndex(1);
 }
 
@@ -711,7 +731,6 @@ void AutomatonEditor::resetMatrix() {
     m_matrixContent->hide();
     m_clearMatrixButton->setEnabled(false);
     m_acceptMatrixButton->setEnabled(false);
-    invalidateFromMatrix();
 }
 
 void AutomatonEditor::buildMatrix(int size) {
@@ -728,19 +747,21 @@ void AutomatonEditor::buildMatrix(int size) {
         auto* name = new QTableWidgetItem(states[state]);
         name->setFlags(name->flags() & ~Qt::ItemIsEditable);
         m_matrixOutputs->setItem(state, 0, name);
-        m_matrixOutputs->setItem(state, 1, new QTableWidgetItem("-"));
+        m_matrixOutputs->setItem(state, 1, new AnswerCell("-", this, Stage::Matrix));
     }
-    ensureItems(m_matrixTable);
+    for (int row = 0; row < size; ++row)
+        for (int column = 0; column < size; ++column)
+            m_matrixTable->setItem(row, column, new AnswerCell("-", this, Stage::Matrix));
     resizeMatrixHeaders();
     m_matrixContent->show();
     m_clearMatrixButton->setEnabled(true);
     m_acceptMatrixButton->setEnabled(true);
     m_loading = loading;
-    invalidateFromMatrix();
 }
 
 void AutomatonEditor::clearMatrix() {
-    if (m_matrixTable->rowCount() > 0) buildMatrix(m_matrixTable->rowCount());
+    if (m_matrixTable->rowCount() > 0 && prepareEdit(Stage::Matrix))
+        buildMatrix(m_matrixTable->rowCount());
 }
 
 void AutomatonEditor::resizeMatrixHeaders() {
@@ -778,7 +799,8 @@ bool AutomatonEditor::readMatrix(Automaton* result, Message* error) const {
     parsed.outputs.clear();
     parsed.mooreOutputs.clear();
     const int size = parsed.states.size();
-    if (m_matrixTable->rowCount() != size || m_matrixTable->columnCount() != size) {
+    if (m_matrixDimension->value() != size || m_matrixTable->rowCount() != size ||
+        m_matrixTable->columnCount() != size) {
         if (error) *error = Message(QT_TRANSLATE_NOOP("Result", "Сначала создайте матрицу правильной размерности."));
         return false;
     }
@@ -980,28 +1002,69 @@ void AutomatonEditor::acceptGraph() {
     if (wasComplete != m_graphAccepted) emit completedChanged(m_graphAccepted);
 }
 
-void AutomatonEditor::invalidateFromTable() {
-    if (m_loading) return;
-    const bool wasComplete = m_graphAccepted;
-    m_tableAccepted = m_matrixAccepted = m_graphAccepted = false;
-    m_tabs->setTabEnabled(1, false);
-    m_tabs->setTabEnabled(2, false);
-    if (wasComplete) emit completedChanged(false);
+void AutomatonEditor::setEditConfirmation(std::function<bool(bool)> confirmEdit) {
+    m_confirmEdit = std::move(confirmEdit);
 }
 
-void AutomatonEditor::invalidateFromMatrix() {
-    if (m_loading) return;
-    const bool wasComplete = m_graphAccepted;
-    m_matrixAccepted = m_graphAccepted = false;
-    m_tabs->setTabEnabled(2, false);
-    if (wasComplete) emit completedChanged(false);
+bool AutomatonEditor::hasMatrixInput() const {
+    return m_matrixDimension->value() != 0 || m_matrixTable->rowCount() > 0;
 }
 
-void AutomatonEditor::invalidateGraph() {
-    if (m_loading) return;
+bool AutomatonEditor::hasInput() const {
+    return m_countStates->value() != 0 || m_countInputs->value() != 0 || m_countOutputs->value() != 0 ||
+        m_transitionTable->rowCount() > 0 || hasMatrixInput() || !m_graphEditor->vertices().isEmpty();
+}
+
+void AutomatonEditor::clearReferences() {
+    for (auto* table : {m_matrixReference, m_graphReference}) {
+        table->setRowCount(0);
+        table->setColumnCount(0);
+    }
+}
+
+void AutomatonEditor::watchNumber(QSpinBox* field, Stage stage) {
+    field->setKeyboardTracking(false);
+    connect(field, &QSpinBox::valueChanged, this, [this, field, stage, previous = field->value()](int value) mutable {
+        if (!prepareEdit(stage)) {
+            const QSignalBlocker blocker(field);
+            field->setValue(previous);
+            return;
+        }
+        previous = value;
+        if (!m_loading && stage == Stage::Table) {
+            m_tableConfigured = false;
+            updateTableMode();
+        }
+    });
+}
+
+bool AutomatonEditor::prepareEdit(Stage stage) {
+    if (m_loading) return true;
+    const bool hasGraph = !m_graphEditor->vertices().isEmpty();
+    const bool hasLaterInput = (stage == Stage::Table && hasMatrixInput()) ||
+        (stage != Stage::Graph && hasGraph);
+    if (m_confirmEdit && !m_confirmEdit(hasLaterInput)) return false;
+
+    const QScopedValueRollback loading(m_loading, true);
+    if (stage == Stage::Table) {
+        m_tableAccepted = false;
+        m_tableAutomaton = {};
+        m_tabs->setTabEnabled(1, false);
+        if (hasMatrixInput()) resetMatrix();
+        clearReferences();
+    }
+    if (stage != Stage::Graph) {
+        m_matrixAccepted = false;
+        m_matrixAutomaton = {};
+        m_tabs->setTabEnabled(2, false);
+        if (hasGraph) m_graphEditor->clearGraph();
+    }
     const bool wasComplete = m_graphAccepted;
     m_graphAccepted = false;
+    m_graphAutomaton = {};
     if (wasComplete) emit completedChanged(false);
+    emit answersEdited();
+    return true;
 }
 
 Message AutomatonEditor::validationContext(int page) const {
@@ -1083,6 +1146,7 @@ QJsonObject AutomatonEditor::answerData() const {
 
 void AutomatonEditor::fromJson(const QJsonObject& object) {
     resetEditor();
+    const QScopedValueRollback loading(m_loading, true);
     const auto hints = object.value("hints").toObject();
     m_assignmentPanel->setExpanded(hints.value("assignment").toBool(true));
     m_matrixPanel->setExpanded(hints.value("matrix").toBool(true));
@@ -1091,7 +1155,6 @@ void AutomatonEditor::fromJson(const QJsonObject& object) {
     if (extents.contains("assignment")) m_assignmentPanel->setHintExtent(qBound(0, extents.value("assignment").toInt(170), 10000));
     if (extents.contains("matrix")) m_matrixPanel->setHintExtent(qBound(0, extents.value("matrix").toInt(170), 10000));
     if (extents.contains("graph")) m_graphPanel->setHintExtent(qBound(0, extents.value("graph").toInt(170), 10000));
-    m_loading = true;
     {
         const bool built = !object.value("table").toArray().isEmpty();
         const auto key = m_editorKind == AutomatonKind::Moore ? "mooreSetup" : "mealySetup";
@@ -1121,7 +1184,6 @@ void AutomatonEditor::fromJson(const QJsonObject& object) {
                 m_transitionTable->item(targetRow, col + 1)->setText(cells[col].toString());
         }
     }
-    m_loading = false;
     Automaton actual;
     Message error;
     m_tableAccepted = object.value("tableAccepted").toBool() &&
@@ -1141,7 +1203,6 @@ void AutomatonEditor::fromJson(const QJsonObject& object) {
             const auto dimension = object.value("matrixDimension");
             m_matrixDimension->setValue(dimension.isString() ? dimension.toString().toInt() : dimension.toInt());
         }
-        m_loading = true;
         tableFromJson(m_matrixTable, object.value("matrix").toArray());
         // State labels are generated, never trusted from a progress file.
         const auto rows = object.value("matrixOutputs").toArray();
@@ -1149,7 +1210,6 @@ void AutomatonEditor::fromJson(const QJsonObject& object) {
             const auto cells = rows[row].toArray();
             if (cells.size() > 1) m_matrixOutputs->item(row, 1)->setText(cells[1].toString());
         }
-        m_loading = false;
         m_matrixAccepted = object.value("matrixAccepted").toBool() &&
             readMatrix(&actual, &error) && checkCandidate(actual).ok();
         if (m_matrixAccepted) {
@@ -1158,10 +1218,8 @@ void AutomatonEditor::fromJson(const QJsonObject& object) {
             graphTemplate.mooreOutputs.clear();
             m_graphEditor->setTemplate(graphTemplate);
             m_tabs->setTabEnabled(2, true);
-            m_loading = true;
             QString graphError;
             const bool loaded = m_graphEditor->fromJson(object.value("graph").toObject(), &graphError);
-            m_loading = false;
             m_graphAccepted = loaded && object.value("graphAccepted").toBool() &&
                 readGraph(&actual, &error) && checkCandidate(actual, true).ok();
             if (m_graphAccepted) m_graphAutomaton = actual;
@@ -1171,6 +1229,8 @@ void AutomatonEditor::fromJson(const QJsonObject& object) {
 }
 
 void AutomatonEditor::commitPendingInput() {
+    for (auto* field : {m_countStates, m_countInputs, m_countOutputs, m_matrixDimension})
+        if (field->isVisible()) field->interpretText();
     for (auto* table : {m_transitionTable, m_matrixTable, m_matrixOutputs}) commitCellEditor(table);
 }
 

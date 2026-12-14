@@ -66,10 +66,21 @@
 struct MessageDialogs : QObject {
     QStringList texts;
     QList<QMessageBox::Icon> icons;
+    QList<QMessageBox::StandardButton> stepChoices;
+    QStringList stepWarnings;
     QString screenshotPrefix;
     QSet<QString> captured;
     bool eventFilter(QObject* object, QEvent* event) override {
         auto* box = qobject_cast<QMessageBox*>(object);
+        if (box && event->type() == QEvent::Show && box->objectName() == "stepChangeDialog") {
+            if (stepChoices.isEmpty() || box->icon() != QMessageBox::Warning ||
+                box->defaultButton() != box->button(QMessageBox::Cancel)) {
+                qFatal("Unexpected step-change warning or unsafe default");
+            }
+            stepWarnings.append(box->text());
+            const auto response = stepChoices.takeFirst();
+            QTimer::singleShot(0, box, [box, response] { box->button(response)->click(); });
+        }
         if (box && event->type() == QEvent::Show && box->objectName() == "resultMessageDialog") {
             texts.append(box->text()); icons.append(box->icon());
             QTimer::singleShot(0, box, [this, box] {
@@ -197,6 +208,16 @@ void testDirectionalWorkflow(const TrainingVariant& task, const Automaton& moore
         QObject::connect(&editor, &AutomatonEditor::feedbackRequested, &editor,
             [&](const Result& result) { validationText = result.text(); });
         const QString prefix = isMoore ? "moore" : "mealy";
+        const auto instructions = [&](const char* name) { return editor.findChild<QLabel*>(name)->text(); };
+        require(instructions("tableInstructions").contains(isMoore ? "над состояниями" : "a1 / y0,y2") &&
+            !instructions("tableInstructions").contains(isMoore ? "a1 / y0,y2" : "над состояниями"),
+            "table instructions describe only the current automaton kind");
+        require(instructions("matrixInstructions").contains(isMoore ? "таблице Y" : "x1 / y0; x2 / -") &&
+            !instructions("matrixInstructions").contains(isMoore ? "x1 / y0; x2 / -" : "таблице Y"),
+            "matrix instructions describe only the current automaton kind");
+        require(instructions("graphInstructions").contains(isMoore ? "по вершине" : "вход и выходы") &&
+            !instructions("graphInstructions").contains(isMoore ? "вход и выходы" : "по вершине"),
+            "graph instructions describe only the current automaton kind");
         const int states = automaton.states.size();
         editor.findChild<QSpinBox*>(prefix + "StateCount")->setValue(states);
         editor.findChild<QSpinBox*>(prefix + "InputCount")->setValue(automaton.inputs.size());
@@ -571,7 +592,8 @@ void testReactionWorkflow(MainWindow& window, const QString& screenshot) {
         "the theory image is above the instructions");
     auto* assignmentInstructions = window.findChild<QLabel*>("workInstructions");
     require(assignmentInstructions->isVisible() && assignmentInstructions->visibleRegion().boundingRect().contains(assignmentInstructions->rect()) &&
-        assignmentInstructions->height() >= assignmentInstructions->heightForWidth(assignmentInstructions->width()),
+        assignmentInstructions->height() >= assignmentInstructions->heightForWidth(assignmentInstructions->width()) &&
+        assignmentInstructions->text().contains("латинские буквы (английский алфавит)"),
         "the complete assignment hint remains visible below the theory image");
     auto* theoryImage = window.findChild<TaskImage*>("startTaskImage");
     require(theoryImage->visibleRegion().boundingRect().contains(theoryImage->imageRect()),
@@ -658,6 +680,12 @@ void testReactionWorkflow(MainWindow& window, const QString& screenshot) {
         auto* restoredEditor = draft.findChild<AutomatonEditor*>("sourceEditor");
         require(restoredEditor->findChild<QTableWidget*>("transitionMatrix")->rowCount() == 0 &&
             restoredEditor->findChild<QSpinBox*>("matrixDimensionEdit")->value() == 2, "restoring does not auto-build an unfinished matrix");
+        auto* restoredInput = restoredEditor->findChild<QTableWidget*>("transitionTable")->item(4, 0);
+        dialogs->stepChoices.append(QMessageBox::Yes);
+        restoredInput->setText("x8");
+        require(dialogs->stepChoices.isEmpty() && restoredInput->text() == "x8" &&
+            restoredEditor->findChild<QSpinBox*>("matrixDimensionEdit")->value() == 0,
+            "a dimension draft alone triggers the warning and is cleared");
     }
     dimension->setValue(1); numericEdit->setFocus(); QTest::keyClick(numericEdit, Qt::Key_Return);
     require(hoverHelp(matrix, 0, 0).startsWith("Пример ввода: ") && hoverHelp(outputs, 0, 1).contains("y1, y2"),
@@ -844,6 +872,11 @@ void testReactionWorkflow(MainWindow& window, const QString& screenshot) {
     require(settingsMenu->title() == "Settings" && workflow->tabText(1) == "Moore automaton" &&
         source->findChild<QTabWidget*>()->tabText(0) == "Table" && table->item(0, 0)->text() == "Input signals",
         "live translation covers menus, workflow tabs and generated headers");
+    require(assignmentInstructions->text().contains("Latin letters (the English alphabet)") &&
+        target->findChild<QLabel*>("tableInstructions")->text().contains("a1 / y0,y2") &&
+        target->findChild<QLabel*>("matrixInstructions")->text().contains("Separate labels with a semicolon") &&
+        target->findChild<QLabel*>("graphInstructions")->text().contains("enter its input and outputs"),
+        "explanations and instructions translate without changing automaton kind");
     require(source->completed() && target->completed() && acceptedSource == source->acceptedAutomaton().toJson() &&
         acceptedTarget == target->acceptedAutomaton().toJson() && hintState == source->toJson().value("hintExtents"),
         "language switch preserves answers, acceptance and divider sizes");
@@ -962,14 +995,168 @@ void testReactionWorkflow(MainWindow& window, const QString& screenshot) {
     require(restoredTarget->completed() && restoredTarget->findChild<QSpinBox*>("mealyStateCount")->value() == 1 &&
         restoredTarget->findChild<QSpinBox*>("matrixDimensionEdit")->value() == 1,
         "old Mealy work restores its table and string matrix dimension");
+
+    source->selectStage(0);
+    auto* changeCounts = source->findChild<QPushButton*>("changeTableCountsButton");
+    changeCounts->click();
+    {
+        MainWindow draft;
+        require(MainWindowTestAccess::restore(draft, MainWindowTestAccess::progress(window)) &&
+            draft.findChild<AutomatonEditor*>("sourceEditor")->completed() &&
+            draft.findChild<AutomatonEditor*>("targetEditor")->completed(),
+            "saving in the count form with unchanged numbers preserves downstream work");
+    }
+    auto* countEdit = sourceStates->findChild<QLineEdit*>();
+    countEdit->setFocus();
+    countEdit->selectAll();
+    QTest::keyClicks(countEdit, "2");
+    require(source->completed(), "typing a new count leaves later data intact until commit");
+    dialogs->stepChoices.append(QMessageBox::Cancel);
+    QTest::keyClick(countEdit, Qt::Key_Return);
+    require(dialogs->stepChoices.isEmpty() && sourceStates->value() == 1 && countEdit->text() == "1",
+        "cancelling a count change restores the previous value in the editor");
+    source->findChild<QPushButton*>("configureTableButton")->click();
+    require(source->completed() && target->completed(),
+        "opening the count form and accepting the same numbers keeps all later work");
+    dialogs->stepChoices.append(QMessageBox::Cancel);
+    source->findChild<QPushButton*>("clearTableButton")->click();
+    require(table->item(4, 0)->text() == "x9" && target->completed(), "Cancel preserves the table and later work");
+
+    workflow->setCurrentIndex(2);
+    target->selectStage(2);
+    QApplication::processEvents();
+    const auto graphBefore = g->toJson();
+    const auto targetMatrixBefore = target->toJson().value("matrix");
+    const auto reportBefore = MainWindowTestAccess::progress(window).value("report");
+    g->centerOn(g->vertices()[0].position);
+    const QPoint vertexPoint = g->mapFromScene(g->vertices()[0].position);
+    const QPoint draggedPoint = vertexPoint + QPoint(100, 40);
+    const auto dragVertex = [&] {
+        QTest::mousePress(g->viewport(), Qt::LeftButton, Qt::NoModifier, vertexPoint);
+        QTest::mouseMove(g->viewport(), draggedPoint);
+        QTest::mouseRelease(g->viewport(), Qt::LeftButton, Qt::NoModifier, draggedPoint);
+    };
+    dialogs->stepChoices.append(QMessageBox::Cancel);
+    dragVertex();
+    require(dialogs->stepChoices.isEmpty() && g->toJson() == graphBefore && target->completed() &&
+        MainWindowTestAccess::progress(window).value("report") == reportBefore,
+        "cancelling a graph drag restores the drawing and report data");
+    dialogs->stepChoices.append(QMessageBox::Yes);
+    dragVertex();
+    require(dialogs->stepChoices.isEmpty() && g->toJson() != graphBefore && source->completed() &&
+        target->toJson().value("matrix") == targetMatrixBefore && !workflow->isTabEnabled(3),
+        "confirming a graph drag preserves earlier stages and disables the cleared report");
+    for (auto* field : workflow->widget(3)->findChildren<QLineEdit*>())
+        require(field->text().isEmpty(), "confirming a graph edit clears every report field");
+    target->findChild<QPushButton*>("acceptGraphButton")->click();
+    require(target->completed(), "the moved graph can be accepted again");
+    MainWindowTestAccess::html(window);
+
+    target->selectStage(0);
+    const auto editMealyOutput = [&](QMessageBox::StandardButton choice) {
+        t->editItem(t->item(2, 1));
+        QApplication::processEvents();
+        auto* field = activeEditor();
+        require(field, "reopen the completed Mealy cell");
+        auto* output = field->findChild<QLineEdit*>("outputsEditor");
+        output->setText("y5");
+        dialogs->stepChoices.append(choice);
+        QTest::keyClick(output, Qt::Key_Return);
+        QApplication::processEvents();
+        require(dialogs->stepChoices.isEmpty(), "committing a Mealy cell invokes one step warning");
+    };
+    editMealyOutput(QMessageBox::Cancel);
+    require(t->item(2, 1)->text() == "a0/y4" && target->completed() &&
+        MainWindowTestAccess::progress(window).value("report") == reportBefore,
+        "cancelling a cell edit keeps both the old value and later work");
+    editMealyOutput(QMessageBox::Yes);
+    require(t->item(2, 1)->text() == "a0/y5" && source->completed() && !target->completed() &&
+        g->vertices().isEmpty() && target->toJson().value("matrixDimension").toInt() == 0,
+        "confirming a target table edit clears its matrix and graph while preserving the source");
+
+    workflow->setCurrentIndex(1);
+    source->selectStage(2);
+    dialogs->stepChoices.append(QMessageBox::Yes);
     for (int i = 0; i < 20; ++i) graph->createVertex();
-    require(graph->vertices().size() == 10, "graph is capped at ten states");
+    require(graph->vertices().size() == 10 && !target->hasInput() && !workflow->isTabEnabled(2),
+        "the first graph edit clears the unaccepted target draft, then editing continues without another warning");
     source->findChild<QPushButton*>("deleteVertexButton")->click();
     require(graph->vertices().size() == 9 && graph->vertices().last().label.startsWith("a8"), "button deletes last vertex");
     graph->createVertex(); require(graph->vertices().last().label == "a9 / -", "last state name is reused");
+    source->selectStage(1);
+    dialogs->stepChoices.append(QMessageBox::Cancel);
+    clear->click();
+    require(dialogs->stepChoices.isEmpty() && matrix->item(0, 0)->text() == "x9" &&
+        graph->vertices().size() == 10, "cancelling Clear Matrix preserves the matrix and graph");
+    dialogs->stepChoices.append(QMessageBox::Cancel);
+    dimension->setValue(2);
+    require(dimension->value() == 1 && graph->vertices().size() == 10,
+        "cancelling a dimension edit restores the old number and leaves the graph draft");
+    dialogs->stepChoices.append(QMessageBox::Yes);
+    dimension->setValue(2);
+    require(dimension->value() == 2 && graph->vertices().isEmpty() &&
+        source->toJson().value("tableAccepted").toBool() && outputs->item(0, 1)->text() == "y4",
+        "changing dimensions clears the later graph and preserves the table and current matrix cells");
+    source->selectStage(0);
+    dialogs->stepChoices.append(QMessageBox::Yes);
     table->item(1, 1)->setText("y5");
     source->findChild<QPushButton*>("acceptTableButton")->click();
-    require(!source->toJson().value("tableAccepted").toBool() && !workflow->isTabEnabled(2), "wrong output invalidates downstream work");
+    require(dialogs->stepChoices.isEmpty() && !source->toJson().value("tableAccepted").toBool() &&
+        table->item(4, 0)->text() == "x9" && matrix->rowCount() == 0 && outputs->rowCount() == 0 &&
+        dimension->value() == 0 && !workflow->isTabEnabled(2),
+        "changing a Moore table cell keeps its other answers and clears all later matrix data");
+    const auto editedPath = temporary.filePath("edited-work.m2ms");
+    QJsonObject edited;
+    require(MainWindowTestAccess::save(window, editedPath) && ProgressStore::read(editedPath, &edited).ok(),
+        "write the edited work after clearing its later steps");
+    MainWindow reopened;
+    require(MainWindowTestAccess::restore(reopened, edited, editedPath), "restore the edited work");
+    const auto* reopenedSource = reopened.findChild<AutomatonEditor*>("sourceEditor");
+    const auto* reopenedOutput = reopenedSource->findChild<QTableWidget*>("transitionTable")->item(1, 1);
+    require(reopenedOutput && reopenedOutput->text() == "y5" &&
+        reopenedSource->findChild<QTableWidget*>("transitionMatrix")->rowCount() == 0 &&
+        !reopened.findChild<AutomatonEditor*>("targetEditor")->hasInput() &&
+        !reopened.findChild<QTabWidget*>("workflowTabs")->isTabEnabled(3),
+        "reopening the cleared work preserves the edit and leaves later steps empty");
+}
+
+void testVariantStepChange() {
+    QTemporaryDir temporary;
+    const auto task = terminalMooreVariant();
+    auto second = task;
+    ++second.number;
+    const auto databasePath = temporary.filePath("variants.db");
+    makeVariantDatabase(databasePath, {task, second});
+    MainWindow window;
+    require(MainWindowTestAccess::open(window, databasePath), "open two variants of the same direction");
+    MainWindowTestAccess::begin(window);
+    MainWindowTestAccess::acceptCounts(window);
+    const auto source = window.findChild<AutomatonEditor*>("sourceEditor");
+    auto* table = source->findChild<QTableWidget*>("transitionTable");
+    table->item(4, 0)->setText("x1");
+    const auto path = temporary.filePath("first.m2ms");
+    require(MainWindowTestAccess::save(window, path), "save the first variant with a table draft");
+
+    auto* workflow = window.findChild<QTabWidget*>("workflowTabs");
+    workflow->setCurrentIndex(0);
+    auto* variantNumber = window.findChild<QSpinBox*>("variantNumber");
+    auto* acceptVariant = window.findChild<QPushButton*>("continueWorkButton");
+    variantNumber->setValue(second.number);
+    dialogs->stepChoices.append(QMessageBox::Cancel);
+    acceptVariant->click();
+    require(dialogs->stepChoices.isEmpty() && dialogs->stepWarnings.last().contains("данные всех последующих этапов") &&
+        variantNumber->value() == task.number &&
+        workflow->isTabEnabled(1) && table->item(4, 0)->text() == "x1",
+        "cancelling a variant change restores access to the first variant's draft");
+
+    variantNumber->setValue(second.number);
+    dialogs->stepChoices.append(QMessageBox::Yes);
+    acceptVariant->click();
+    QJsonObject saved;
+    require(dialogs->stepChoices.isEmpty() && variantNumber->value() == second.number && !source->hasInput() &&
+        ProgressStore::read(path, &saved).ok() && saved.value("variantNumber").toInt() == task.number &&
+        saved.value("source").toObject().value("table").toArray()[4].toArray()[0].toString() == "x1",
+        "confirming a variant change clears the active draft while the previous saved file remains available");
 }
 
 void testJournal() {
@@ -1436,6 +1623,7 @@ int main(int argc, char** argv) {
                 "interactive graph screenshot is saved");
     }
     testReactionWorkflow(window, argc > 1 ? QString::fromLocal8Bit(argv[1]) : QString());
+    testVariantStepChange();
     testDirectionalWorkflows();
     testOpeningDirectionalWorkFiles();
     testAutomaticDatabaseSelection();

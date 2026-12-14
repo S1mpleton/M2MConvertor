@@ -4,6 +4,10 @@
 <context>
     <name>App</name>
     <message>
+        <source>При вводе данных используйте только латинские буквы (английский алфавит).</source>
+        <translation>Use only Latin letters (the English alphabet) when entering data.</translation>
+    </message>
+    <message>
         <location filename="mainwindow.cpp" line="69"/>
         <source>M2MConvertor — эквивалентные автоматы</source>
         <translation>M2MConvertor — equivalent automata</translation>
@@ -251,9 +255,12 @@ Use the divider to resize or hide the hint. Hover over cells for input examples.
         <translation>Clear table</translation>
     </message>
     <message>
-        <location filename="ui/automatoneditor.cpp" line="174"/>
-        <source>Мили: ячейка «следующее состояние / выход1, выход2». Мура: выходы над состояниями. Введите входы x0…x9 слева; «-» означает отсутствие перехода или выхода.</source>
-        <translation>Mealy: enter “next state / output1, output2”. Moore: outputs are above the states. Enter inputs x0…x9 on the left; “-” means no transition or output.</translation>
+        <source>Введите входы x0…x9 в левом столбце, а выходы — над состояниями. В ячейках укажите следующие состояния. Символ «-» означает отсутствие перехода или выхода.</source>
+        <translation>Enter inputs x0…x9 in the left column and outputs above the states. Enter the next state in each cell. Use “-” for a missing transition or output.</translation>
+    </message>
+    <message>
+        <source>Введите входы x0…x9 в левом столбце. Укажите переход в формате «a1 / y0,y2». Используйте «-/-», если перехода нет, и «a1/-» для перехода без выхода.</source>
+        <translation>Enter inputs x0…x9 in the left column. Use “a1 / y0,y2” for a transition with outputs, “-/-” for no transition, and “a1/-” for a transition with no output.</translation>
     </message>
     <message>
         <location filename="ui/automatoneditor.cpp" line="178"/>
@@ -290,9 +297,12 @@ Use the divider to resize or hide the hint. Hover over cells for input examples.
         <translation>Output signals</translation>
     </message>
     <message>
-        <location filename="ui/automatoneditor.cpp" line="263"/>
-        <source>В каждой ячейке укажите метки дуг через «;». Для Мили: «вход / выход1,выход2»; для Мура: «x1, x2». Строка — откуда, столбец — куда. Выходы Мура заполните в таблице справа.</source>
-        <translation>Separate multiple edge labels with “;”. Mealy: “input / output1,output2”; Moore: “x1, x2”. Rows are source states, columns are destinations. Enter Moore outputs in the table on the right.</translation>
+        <source>В ячейке укажите входы, например «x1, x2». Строка соответствует исходному состоянию, столбец — конечному. Выходы заполните в таблице Y справа.</source>
+        <translation>Enter inputs such as “x1, x2” in each cell. Rows are source states and columns are destinations. Enter outputs in table Y on the right.</translation>
+    </message>
+    <message>
+        <source>В ячейке укажите метки дуг, например «x1 / y0; x2 / -». Разделяйте метки точкой с запятой. Строка соответствует исходному состоянию, столбец — конечному.</source>
+        <translation>Enter edge labels such as “x1 / y0; x2 / -” in each cell. Separate labels with a semicolon. Rows are source states and columns are destinations.</translation>
     </message>
     <message>
         <location filename="ui/automatoneditor.cpp" line="267"/>
@@ -316,9 +326,12 @@ Use the divider to resize or hide the hint. Hover over cells for input examples.
         <translation>Delete last vertex</translation>
     </message>
     <message>
-        <location filename="ui/automatoneditor.cpp" line="331"/>
-        <source>Двойной щелчок изменяет выходы вершины Мура или подпись дуги. Выберите исходную вершину, затем удерживайте Ctrl и щёлкните по конечной вершине — появится дуга. Backspace/Delete удаляет последнюю вершину (выбранную дугу можно удалить отдельно).</source>
-        <translation>Double-click to edit Moore vertex outputs or an edge label. Select a source vertex, then Ctrl-click a destination vertex to create an edge. Backspace/Delete removes the last vertex (a selected edge can be deleted separately).</translation>
+        <source>Дважды щёлкните по вершине, чтобы изменить её выходы, или по дуге, чтобы указать входы. Для создания дуги выберите исходную вершину и щёлкните по конечной с Ctrl. Backspace или Delete удаляет последнюю вершину или выделенную дугу.</source>
+        <translation>Double-click a vertex to change its outputs or an edge to enter its inputs. To create an edge, select the source vertex and Ctrl-click the destination. Backspace or Delete removes the last vertex or a selected edge.</translation>
+    </message>
+    <message>
+        <source>Дважды щёлкните по дуге, чтобы указать вход и выходы. Для создания дуги выберите исходную вершину и щёлкните по конечной с Ctrl. Backspace или Delete удаляет последнюю вершину или выделенную дугу.</source>
+        <translation>Double-click an edge to enter its input and outputs. To create an edge, select the source vertex and Ctrl-click the destination. Backspace or Delete removes the last vertex or a selected edge.</translation>
     </message>
     <message>
         <location filename="ui/automatoneditor.cpp" line="337"/>
@@ -635,6 +648,14 @@ Use the divider to resize or hide the hint. Hover over cells for input examples.
 </context>
 <context>
     <name>MainWindow</name>
+    <message>
+        <source>Изменение этапа</source>
+        <translation>Edit step</translation>
+    </message>
+    <message>
+        <source>При изменении этого этапа данные всех последующих этапов будут удалены.</source>
+        <translation>Changing this step will clear the data from all later steps.</translation>
+    </message>
     <message>
         <location filename="mainwindow.cpp" line="355"/>
         <source>Открыть BazaVar</source>

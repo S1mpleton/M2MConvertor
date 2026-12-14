@@ -23,6 +23,7 @@ class QCloseEvent;
 class LogWindow;
 class WorkScrollArea;
 class HintSplitter;
+class WrappingLabel;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -63,7 +64,11 @@ private:
     bool saveProgress(bool saveAs = false);
     void commitPendingInput();
     bool hasUnsavedChanges() const;
-    bool confirmUnsavedChanges();
+    bool confirmUnsavedChanges(bool replacingVariant = false);
+    bool confirmStepChange(bool hasLaterInput);
+    QList<QLineEdit*> reportFields() const;
+    bool hasReportInput() const;
+    void clearReport();
     QJsonObject workSnapshot() const;
     void openProgress();
     bool restoreProgress(const QJsonObject& data, const QString& progressPath);
@@ -80,7 +85,7 @@ private:
     QButtonGroup* m_directionButtons;
     QSpinBox* m_variantNumber;
     QLabel* m_variantCountLabel;
-    QLabel* m_workInstructions;
+    WrappingLabel* m_workInstructions;
     QPushButton* m_acceptVariantButton;
     QPushButton* m_openArchiveButton;
     bool m_autoArchiveFailed = false;

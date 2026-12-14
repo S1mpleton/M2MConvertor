@@ -6,6 +6,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QWidget>
+#include <functional>
 
 class AutomatonGraphEditor;
 class QLabel;
@@ -16,6 +17,7 @@ class QTableWidget;
 class QTabWidget;
 class QLineEdit;
 class QSpinBox;
+class WrappingLabel;
 
 class AutomatonEditor : public QWidget {
     Q_OBJECT
@@ -25,6 +27,8 @@ public:
     void setTask(const TrainingVariant& task, AutomatonKind kind);
     void resetEditor();
     void retranslateTexts();
+    void setEditConfirmation(std::function<bool(bool hasLaterInput)> confirmEdit);
+    bool hasInput() const;
     bool completed() const { return m_graphAccepted; }
     Automaton acceptedAutomaton() const { return m_graphAutomaton; }
     QJsonObject toJson() const;
@@ -42,9 +46,13 @@ protected:
 
 signals:
     void completedChanged(bool completed);
+    void answersEdited();
     void feedbackRequested(const Result& result);
 
 private:
+    enum class Stage { Table, Matrix, Graph };
+    class AnswerCell;
+
     QString cellHelp(const QTableWidget* table, int row, int column) const;
     QWidget* createTablePage();
     QWidget* createMatrixPage();
@@ -53,9 +61,10 @@ private:
     void configureTableFromCounts();
     void changeTableCounts();
     void updateTableMode();
+    void updateInstructions();
     void clearTable();
     bool countsMatch() const;
-    void fillEmptyCells(QTableWidget* table) const;
+    void fillEmptyCells(QTableWidget* table);
     int firstInputRow() const { return m_editorKind == AutomatonKind::Moore ? 4 : 2; }
     bool readTable(Automaton* result, Message* error) const;
     void configureMatrix();
@@ -69,9 +78,10 @@ private:
     void acceptTable();
     void acceptMatrix();
     void acceptGraph();
-    void invalidateFromTable();
-    void invalidateFromMatrix();
-    void invalidateGraph();
+    void watchNumber(QSpinBox* field, Stage stage);
+    bool prepareEdit(Stage stage);
+    bool hasMatrixInput() const;
+    void clearReferences();
     void showFeedback(const Message& message, bool success, int page = 1);
     Message validationContext(int page) const;
     Result checkCandidate(const Automaton& candidate, bool graph = false) const;
@@ -91,6 +101,7 @@ private:
     bool m_loading = false;
     bool m_tableConfigured = false;
     bool m_ready = false;
+    std::function<bool(bool)> m_confirmEdit;
 
     QTabWidget* m_tabs;
     TaskImage* m_assignmentImage;
@@ -107,6 +118,7 @@ private:
     QSpinBox* m_countOutputs;
     QPushButton* m_clearTableButton;
     QPushButton* m_acceptTableButton;
+    WrappingLabel* m_tableInstructions;
 
     QSpinBox* m_matrixDimension;
     QWidget* m_matrixContent;
@@ -117,8 +129,10 @@ private:
     QTableWidget* m_matrixOutputs;
     QTableWidget* m_matrixTable;
     QTableWidget* m_matrixReference;
+    WrappingLabel* m_matrixInstructions;
 
     AutomatonGraphEditor* m_graphEditor;
+    WrappingLabel* m_graphInstructions;
 };
 
 #endif
