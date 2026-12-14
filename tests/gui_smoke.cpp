@@ -52,6 +52,7 @@
 #include <QPushButton>
 #include <QScreen>
 #include <QSet>
+#include <QSignalSpy>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHeaderView>
@@ -59,6 +60,7 @@
 #include <QStackedWidget>
 #include <QTabWidget>
 #include <QTest>
+#include <QWheelEvent>
 
 #include <cstdlib>
 #include <iostream>
@@ -1214,7 +1216,38 @@ void testBoundedGraph(const QString& screenshot) {
     require(graph.fromJson(data), "stress graph loads with incoming, outgoing and loop edges");
     QApplication::processEvents();
     const auto canvas = graph.scene()->sceneRect();
+    const auto savedGraph = graph.toJson();
+    const QSignalSpy graphEdits(&graph, &AutomatonGraphEditor::graphChanged);
+    auto* viewport = graph.viewport();
+    const QPoint cursor = viewport->rect().center() + QPoint(80, 40);
+    const auto wheel = [&](int angle, int pixels, Qt::KeyboardModifiers modifiers) {
+        QWheelEvent event(cursor, viewport->mapToGlobal(cursor), QPoint(0, pixels), QPoint(0, angle),
+            Qt::NoButton, modifiers, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(viewport, &event);
+    };
+    const auto scale = [&] { return graph.transform().m11(); };
+    const int scroll = graph.verticalScrollBar()->value();
+    wheel(-120, 0, Qt::NoModifier);
+    require(qFuzzyCompare(scale(), 1.0) && graph.verticalScrollBar()->value() > scroll,
+        "the wheel without Ctrl still scrolls");
+
+    const QPointF underCursor = graph.mapToScene(cursor);
+    wheel(120, 0, Qt::ControlModifier);
+    require(qFuzzyCompare(scale(), 1.1) && (graph.mapFromScene(underCursor) - cursor).manhattanLength() <= 2,
+        "Ctrl and a wheel notch zoom in around the cursor");
+    wheel(-120, 0, Qt::ControlModifier);
+    require(qFuzzyCompare(scale(), 1.0), "the opposite wheel notch reverses the zoom");
+    wheel(0, -12, Qt::ControlModifier);
+    require(scale() < 1.0, "pixel wheel deltas can also zoom out");
+    wheel(12000, 0, Qt::ControlModifier);
+    require(qFuzzyCompare(scale(), 1.6), "zooming in stops at 160 percent");
+    wheel(-12000, 0, Qt::ControlModifier);
+    require(qFuzzyCompare(scale(), 0.6), "zooming out stops at 60 percent");
+    require(graphEdits.isEmpty() && graph.toJson() == savedGraph && graph.scene()->sceneRect() == canvas,
+        "zooming leaves the graph data and workspace coordinates unchanged");
+
     const auto initial = graph.vertices()[1].position;
+    graph.centerOn(initial);
     const auto start = graph.mapFromScene(initial);
     QTest::mousePress(graph.viewport(), Qt::LeftButton, Qt::NoModifier, start);
     for (int i = 0; i < 160; ++i) {

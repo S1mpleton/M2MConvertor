@@ -18,7 +18,9 @@
 #include <QPainter>
 #include <QPainterPathStroker>
 #include <QPalette>
+#include <QScrollBar>
 #include <QStyleOptionGraphicsItem>
+#include <QWheelEvent>
 
 #include <algorithm>
 #include <cmath>
@@ -27,6 +29,8 @@
 namespace {
 constexpr qreal kVertexRadius = 34.0;
 constexpr qreal kVertexInset = 80.0;
+constexpr qreal kMinZoom = 0.6;
+constexpr qreal kMaxZoom = 1.6;
 
 QPointF boundedPoint(QPointF point, const QRectF& bounds) {
     if (!std::isfinite(point.x())) point.setX(0);
@@ -508,6 +512,31 @@ void AutomatonGraphEditor::mouseReleaseEvent(QMouseEvent* event) {
     // Restore the drawing in place so Cancel also preserves the zoom, scroll and selection.
     for (int i = 0; i < m_vertices.size(); ++i) m_vertices[i]->setPos(before->positions[i]);
     for (int i = 0; i < m_edges.size(); ++i) m_edges[i]->setControlOffset(before->offsets[i]);
+}
+
+void AutomatonGraphEditor::wheelEvent(QWheelEvent* event) {
+    const int angleDelta = event->angleDelta().y();
+    const int delta = angleDelta != 0 ? angleDelta : event->pixelDelta().y();
+    if (!event->modifiers().testFlag(Qt::ControlModifier) || delta == 0) {
+        QGraphicsView::wheelEvent(event);
+        return;
+    }
+
+    event->accept();
+    const qreal currentZoom = transform().m11();
+    const qreal zoom = std::clamp(currentZoom * std::pow(1.1, delta / 120.0), kMinZoom, kMaxZoom);
+    if (qFuzzyCompare(zoom, currentZoom)) return;
+
+    const QPoint cursor = event->position().toPoint();
+    const QPointF scenePoint = mapToScene(cursor);
+    scale(zoom / currentZoom, zoom / currentZoom);
+
+    // Keep the point under the cursor in place within the scrollable range.
+    const QPoint offset = mapFromScene(scenePoint) - cursor;
+    auto* horizontal = horizontalScrollBar();
+    auto* vertical = verticalScrollBar();
+    horizontal->setValue(horizontal->value() + offset.x());
+    vertical->setValue(vertical->value() + offset.y());
 }
 
 void AutomatonGraphEditor::keyPressEvent(QKeyEvent* event) {

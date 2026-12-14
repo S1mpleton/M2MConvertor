@@ -326,12 +326,12 @@ Use the divider to resize or hide the hint. Hover over cells for input examples.
         <translation>Delete last vertex</translation>
     </message>
     <message>
-        <source>Дважды щёлкните по вершине, чтобы изменить её выходы, или по дуге, чтобы указать входы. Для создания дуги выберите исходную вершину и щёлкните по конечной с Ctrl. Backspace или Delete удаляет последнюю вершину или выделенную дугу.</source>
-        <translation>Double-click a vertex to change its outputs or an edge to enter its inputs. To create an edge, select the source vertex and Ctrl-click the destination. Backspace or Delete removes the last vertex or a selected edge.</translation>
+        <source>Дважды щёлкните по вершине, чтобы изменить её выходы, или по дуге, чтобы указать входы. Для создания дуги выберите исходную вершину и щёлкните по конечной с Ctrl. Backspace или Delete удаляет последнюю вершину или выделенную дугу. Ctrl + колесо мыши меняет масштаб графа.</source>
+        <translation>Double-click a vertex to change its outputs or an edge to enter its inputs. To create an edge, select the source vertex and Ctrl-click the destination. Backspace or Delete removes the last vertex or a selected edge. Hold Ctrl and scroll the mouse wheel to zoom.</translation>
     </message>
     <message>
-        <source>Дважды щёлкните по дуге, чтобы указать вход и выходы. Для создания дуги выберите исходную вершину и щёлкните по конечной с Ctrl. Backspace или Delete удаляет последнюю вершину или выделенную дугу.</source>
-        <translation>Double-click an edge to enter its input and outputs. To create an edge, select the source vertex and Ctrl-click the destination. Backspace or Delete removes the last vertex or a selected edge.</translation>
+        <source>Дважды щёлкните по дуге, чтобы указать вход и выходы. Для создания дуги выберите исходную вершину и щёлкните по конечной с Ctrl. Backspace или Delete удаляет последнюю вершину или выделенную дугу. Ctrl + колесо мыши меняет масштаб графа.</source>
+        <translation>Double-click an edge to enter its input and outputs. To create an edge, select the source vertex and Ctrl-click the destination. Backspace or Delete removes the last vertex or a selected edge. Hold Ctrl and scroll the mouse wheel to zoom.</translation>
     </message>
     <message>
         <location filename="ui/automatoneditor.cpp" line="337"/>
