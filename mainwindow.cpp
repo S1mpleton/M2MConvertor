@@ -65,7 +65,6 @@ QString automatonSummary(const Automaton& automaton) {
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     setWindowIcon(AppIcons::applicationIcon());
-    UiText::bind(this, "windowTitle", QT_TRANSLATE_NOOP("App", "M2MConvertor — эквивалентные автоматы"));
     m_pages = new QStackedWidget;
     m_pages->addWidget(createLandingPage());
     m_pages->addWidget(createWorkspacePage());
@@ -75,8 +74,18 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     centralLayout->addWidget(m_pages, 1);
     setCentralWidget(central);
     createMenus();
-    for (auto* editor : {m_sourceEditor, m_targetEditor})
+    m_titleUpdate.setSingleShot(true);
+    connect(&m_titleUpdate, &QTimer::timeout, this, &MainWindow::updateWindowTitle);
+    // Take one snapshot after the edit, including any downstream resets.
+    const auto scheduleTitleUpdate = [this] { m_titleUpdate.start(0); };
+    for (auto* editor : {m_sourceEditor, m_targetEditor}) {
         connect(editor, &AutomatonEditor::feedbackRequested, this, &MainWindow::showResult);
+        connect(editor, &AutomatonEditor::answersEdited, this, scheduleTitleUpdate);
+        connect(editor, &AutomatonEditor::progressChanged, this, scheduleTitleUpdate);
+        connect(editor, &AutomatonEditor::completedChanged, this, scheduleTitleUpdate);
+    }
+    for (auto* field : reportFields())
+        connect(field, &QLineEdit::textChanged, this, scheduleTitleUpdate);
     connect(&TranslationManager::instance(), &TranslationManager::languageChanged, this, &MainWindow::refreshTexts);
     m_ready = true;
     refreshTexts();
@@ -403,6 +412,7 @@ void MainWindow::applyArchive(const QString& path, const QList<TrainingVariant>&
     m_variants = variants;
     m_hasVariant = false;
     m_introCompleted = false;
+    m_progressPath.clear();
     m_saveAction->setEnabled(false);
     m_saveAsAction->setEnabled(false);
     m_sourceEditor->resetEditor();
@@ -415,6 +425,7 @@ void MainWindow::applyArchive(const QString& path, const QList<TrainingVariant>&
     if (first != variants.cend()) m_variantNumber->setValue(first->number);
     refreshArchiveInfo();
     updateVariantSelection(m_variantNumber->value());
+    updateWindowTitle();
 }
 
 std::optional<ConversionDirection> MainWindow::selectedDirection() const {
@@ -468,6 +479,7 @@ void MainWindow::beginWork() {
     m_pages->setCurrentIndex(kWorkspacePage);
     updateVariantSelection(m_variantNumber->value());
     refreshVariantInfo();
+    updateWindowTitle();
 }
 
 bool MainWindow::setupWorkspace(const TrainingVariant& variant) {
@@ -475,6 +487,7 @@ bool MainWindow::setupWorkspace(const TrainingVariant& variant) {
     m_currentVariant = variant;
     m_hasVariant = true;
     m_introCompleted = false;
+    m_progressPath.clear();
     selectDirection(variant.direction);
     m_variantNumber->setValue(variant.number);
     m_variantTitle->setText(tr("Вариант №%1 — %2")
@@ -488,7 +501,7 @@ bool MainWindow::setupWorkspace(const TrainingVariant& variant) {
     m_saveAction->setEnabled(true); m_saveAsAction->setEnabled(true);
     refreshTexts();
     updateWorkflowState();
-    m_savedWorkState = workSnapshot();
+    resetWorkBaseline();
     return true;
 }
 
@@ -507,18 +520,22 @@ void MainWindow::continueWork() {
         showResult(Result::warning(Message(QT_TRANSLATE_NOOP("Result", "Вариант №%1 для выбранного преобразования не найден.")).arg(number), ResultCategory::Validation));
         return;
     }
-    if (!(m_hasVariant && m_currentVariant.number == number && m_currentVariant.direction == *direction)) {
+    const bool newVariant = !m_hasVariant || m_currentVariant.number != number ||
+        m_currentVariant.direction != *direction;
+    if (newVariant) {
         if (!confirmUnsavedChanges(true)) {
             if (m_hasVariant) m_variantNumber->setValue(m_currentVariant.number);
             return;
         }
         if (!setupWorkspace(*found)) return;
-        m_progressPath.clear();
-        m_introCompleted = true;
-        m_savedWorkState = workSnapshot();
-        showResult(Result::success(Message(QT_TRANSLATE_NOOP("Result", "Начата работа с вариантом №%1.")).arg(number), ResultCategory::Progress));
     }
     m_introCompleted = true;
+    if (newVariant) {
+        resetWorkBaseline();
+        showResult(Result::success(Message(QT_TRANSLATE_NOOP("Result", "Начата работа с вариантом №%1.")).arg(number), ResultCategory::Progress));
+    } else {
+        updateWindowTitle();
+    }
     updateVariantSelection(number);
     m_workflowTabs->setCurrentIndex(0);
     QTimer::singleShot(0, this, &MainWindow::fitStartPage);
@@ -605,18 +622,20 @@ void MainWindow::returnToLanding() {
     m_pages->setCurrentIndex(kLandingPage);
     m_hasVariant = false;
     m_introCompleted = false;
+    m_progressPath.clear();
     m_saveAction->setEnabled(false);
     m_saveAsAction->setEnabled(false);
+    updateWindowTitle();
 }
 
-QJsonObject MainWindow::progressData() const {
+QJsonObject MainWindow::progressData(bool answersOnly) const {
     QJsonObject data;
     data.insert(QStringLiteral("archivePath"), m_archivePath);
     data.insert(QStringLiteral("variantNumber"), m_currentVariant.number);
     data.insert("direction", m_currentVariant.direction == ConversionDirection::MooreToMealy ? "MooreToMealy" : "MealyToMoore");
     data.insert("introCompleted", m_introCompleted);
-    data.insert(QStringLiteral("source"), m_sourceEditor->toJson());
-    data.insert(QStringLiteral("target"), m_targetEditor->toJson());
+    data.insert(QStringLiteral("source"), answersOnly ? m_sourceEditor->answerData() : m_sourceEditor->toJson());
+    data.insert(QStringLiteral("target"), answersOnly ? m_targetEditor->answerData() : m_targetEditor->toJson());
     QJsonObject report;
     report.insert(QStringLiteral("teacherName"), m_teacherName->text());
     report.insert(QStringLiteral("studentName"), m_studentName->text());
@@ -627,10 +646,7 @@ QJsonObject MainWindow::progressData() const {
 }
 
 QJsonObject MainWindow::workSnapshot() const {
-    auto data = progressData();
-    data.insert("source", m_sourceEditor->answerData());
-    data.insert("target", m_targetEditor->answerData());
-    return data;
+    return progressData(true);
 }
 
 void MainWindow::commitPendingInput() {
@@ -643,6 +659,26 @@ void MainWindow::commitPendingInput() {
 
 bool MainWindow::hasUnsavedChanges() const {
     return m_hasVariant && workSnapshot() != m_savedWorkState;
+}
+
+QString MainWindow::suggestedProgressName() const {
+    return tr("variant-%1.%2").arg(m_currentVariant.number).arg(ProgressStore::suffix());
+}
+
+void MainWindow::updateWindowTitle() {
+    m_titleUpdate.stop();
+    if (!m_hasVariant) {
+        setWindowTitle(UiText::text(QT_TRANSLATE_NOOP("App", "M2MConvertor — эквивалентные автоматы")));
+        return;
+    }
+    const auto fileName = m_progressPath.isEmpty() ? suggestedProgressName() : QFileInfo(m_progressPath).fileName();
+    setWindowTitle(QStringLiteral("M2MConvertor - %1%2")
+        .arg(fileName, hasUnsavedChanges() ? QStringLiteral("*") : QString()));
+}
+
+void MainWindow::resetWorkBaseline() {
+    m_savedWorkState = workSnapshot();
+    updateWindowTitle();
 }
 
 bool MainWindow::confirmStepChange(bool hasLaterInput) {
@@ -712,17 +748,17 @@ bool MainWindow::saveProgress(bool saveAs) {
         const QString extension = ProgressStore::suffix();
         path = QFileDialog::getSaveFileName(
             this, tr("Сохранить учебную работу"),
-            QDir(folder).filePath(tr("variant-%1.%2").arg(m_currentVariant.number).arg(extension)),
+            QDir(folder).filePath(suggestedProgressName()),
             tr("Работа M2MConvertor (*.%1)").arg(extension));
         if (path.isEmpty()) return false;
     }
     path = ProgressStore::savePath(path);
     const auto result = ProgressStore::write(path, progressData());
-    showResult(result);
     if (result.ok()) {
         m_progressPath = path;
-        m_savedWorkState = workSnapshot();
+        resetWorkBaseline();
     }
+    showResult(result);
     return result.ok();
 }
 
@@ -791,7 +827,7 @@ bool MainWindow::restoreProgress(const QJsonObject& data, const QString& progres
     m_progressPath = progressPath;
     updateVariantSelection(m_currentVariant.number);
     updateWorkflowState();
-    m_savedWorkState = workSnapshot();
+    resetWorkBaseline();
     QTimer::singleShot(0, this, &MainWindow::fitStartPage);
     return true;
 }
@@ -890,4 +926,5 @@ void MainWindow::refreshTexts() {
     if (m_hasVariant)
         m_variantTitle->setText(tr("Вариант №%1 — %2").arg(m_currentVariant.number).arg(conversionDirectionName(m_currentVariant.direction)));
     m_sourceEditor->retranslateTexts(); m_targetEditor->retranslateTexts();
+    updateWindowTitle();
 }

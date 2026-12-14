@@ -519,6 +519,7 @@ void AutomatonEditor::configureTableFromCounts() {
     if (m_transitionTable->rowCount() == 0) configureTable();
     m_tableConfigured = true;
     updateTableMode();
+    emit progressChanged();
     showFeedback(Message(QT_TRANSLATE_NOOP("Result", "Размеры таблицы приняты.")), true, 0);
 }
 
@@ -638,6 +639,7 @@ bool AutomatonEditor::readTable(Automaton* result, Message* error) const {
 void AutomatonEditor::fillEmptyCells(QTableWidget* table) {
     const QScopedValueRollback loading(m_loading, true);
     const QSignalBlocker blocker(table);
+    bool changed = false;
     for (int row = 0; row < table->rowCount(); ++row) {
         for (int col = 0; col < table->columnCount(); ++col) {
             auto* item = table->item(row, col);
@@ -652,9 +654,13 @@ void AutomatonEditor::fillEmptyCells(QTableWidget* table) {
                            (right.trimmed().isEmpty() ? "-" : right);
                 }
             } else if (text.trimmed().isEmpty()) text = "-";
-            if (text != item->text()) item->setText(text);
+            if (text != item->text()) {
+                item->setText(text);
+                changed = true;
+            }
         }
     }
+    if (changed) emit progressChanged();
 }
 
 void AutomatonEditor::acceptTable() {
@@ -676,6 +682,7 @@ void AutomatonEditor::acceptTable() {
     updateReference(m_matrixReference);
     updateReference(m_graphReference);
     m_tabs->setCurrentIndex(1);
+    emit progressChanged();
 }
 
 void AutomatonEditor::updateReference(QTableWidget* table) const {
@@ -759,6 +766,7 @@ void AutomatonEditor::buildMatrix(int size) {
     m_clearMatrixButton->setEnabled(true);
     m_acceptMatrixButton->setEnabled(true);
     m_loading = loading;
+    if (!m_loading) emit progressChanged();
 }
 
 void AutomatonEditor::clearMatrix() {
@@ -887,6 +895,7 @@ void AutomatonEditor::acceptMatrix() {
     m_graphEditor->setTemplate(graphTemplate);
     m_tabs->setTabEnabled(2, true);
     m_tabs->setCurrentIndex(2);
+    emit progressChanged();
 }
 
 bool AutomatonEditor::readGraph(Automaton* result, Message* error) const {
@@ -1128,6 +1137,11 @@ QJsonObject AutomatonEditor::answerData() const {
     auto object = toJson();
     object.remove("hints");
     object.remove("hintExtents");
+    // The count form can be opened without editing any of the counts.
+    const auto setupKey = m_editorKind == AutomatonKind::Moore ? "mooreSetup" : "mealySetup";
+    auto setup = object.value(setupKey).toObject();
+    setup.remove("accepted");
+    object.insert(setupKey, setup);
     // Generated headings may change with the UI language; only answers count as edits.
     const auto editableCells = [](const QTableWidget* table) {
         QJsonArray rows;

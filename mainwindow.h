@@ -5,6 +5,7 @@
 
 #include <QJsonObject>
 #include <QMainWindow>
+#include <QTimer>
 #include <optional>
 
 class AutomatonEditor;
@@ -64,6 +65,9 @@ private:
     bool saveProgress(bool saveAs = false);
     void commitPendingInput();
     bool hasUnsavedChanges() const;
+    QString suggestedProgressName() const;
+    void updateWindowTitle();
+    void resetWorkBaseline();
     bool confirmUnsavedChanges(bool replacingVariant = false);
     bool confirmStepChange(bool hasLaterInput);
     QList<QLineEdit*> reportFields() const;
@@ -72,7 +76,7 @@ private:
     QJsonObject workSnapshot() const;
     void openProgress();
     bool restoreProgress(const QJsonObject& data, const QString& progressPath);
-    QJsonObject progressData() const;
+    QJsonObject progressData(bool answersOnly = false) const;
     void createReport();
     QString reportHtml() const;
     void updateWorkflowState();
@@ -119,6 +123,7 @@ private:
     QString m_archivePath;
     QString m_progressPath;
     QJsonObject m_savedWorkState;
+    QTimer m_titleUpdate;
     bool m_initialSizeApplied = false;
     bool m_hasVariant = false;
     bool m_introCompleted = false;

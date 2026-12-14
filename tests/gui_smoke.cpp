@@ -433,6 +433,8 @@ void testOpeningDirectionalWorkFiles() {
         });
         window.findChild<QPushButton*>("openProgressButton")->click();
         QApplication::processEvents();
+        require(window.windowTitle() == "M2MConvertor - work.m2ms",
+            "opening a saved work uses its filename and a clean title");
         const bool moore = task.direction == ConversionDirection::MooreToMealy;
         require(window.findChild<QPushButton*>(moore ? "mooreToMealyButton" : "mealyToMooreButton")->isChecked() &&
             window.findChild<QTabWidget*>("workflowTabs")->tabText(1) == (moore ? "Автомат Мура" : "Автомат Мили"),
@@ -444,8 +446,9 @@ void testOpeningDirectionalWorkFiles() {
         require(legacy.open(QIODevice::ReadOnly), "read the original legacy file");
         const auto original = legacy.readAll(); legacy.close();
         const auto modernPath = ProgressStore::savePath(legacyPath);
-        require(MainWindowTestAccess::save(window, legacyPath) && QFileInfo::exists(modernPath),
-            "saving either legacy direction creates a m2ms file");
+        require(MainWindowTestAccess::save(window, legacyPath) && QFileInfo::exists(modernPath) &&
+            window.windowTitle() == "M2MConvertor - old.m2ms",
+            "saving either legacy direction displays the new m2ms filename");
         require(legacy.open(QIODevice::ReadOnly) && legacy.readAll() == original,
             "saving leaves the legacy file unchanged");
         legacy.close();
@@ -540,13 +543,27 @@ void testDefaultWorkDirectory() {
         dialog->selectFile(destination);
         require(QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection), "save the draft work");
     });
-    require(MainWindowTestAccess::save(window, QString()) && QFileInfo::exists(destination), "the draft is saved as m2ms");
+    require(MainWindowTestAccess::save(window, QString()) && QFileInfo::exists(destination) &&
+        window.windowTitle() == "M2MConvertor - draft.m2ms", "the title shows the chosen name after the first save");
+    auto* source = window.findChild<AutomatonEditor*>("sourceEditor");
+    source->findChild<QSpinBox*>("mooreStateCount")->setValue(3);
+    QApplication::processEvents();
     QTimer::singleShot(0, &window, [&] {
         auto* dialog = window.findChild<QFileDialog*>();
         require(dialog && dialog->directory().absolutePath() == expected, "Save As also starts in work");
         dialog->reject();
     });
-    require(!MainWindowTestAccess::saveAs(window), "cancelling Save As leaves the draft unchanged");
+    require(!MainWindowTestAccess::saveAs(window) && window.windowTitle() == "M2MConvertor - draft.m2ms*",
+        "cancelling Save As keeps the old filename and asterisk");
+    const auto copy = directory.filePath("renamed.m2ms");
+    QTimer::singleShot(0, &window, [&] {
+        auto* dialog = window.findChild<QFileDialog*>();
+        require(dialog, "Save As opens a selection dialog");
+        dialog->selectFile(copy);
+        require(QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection), "save a copy of the draft");
+    });
+    require(MainWindowTestAccess::saveAs(window) && QFileInfo::exists(copy) &&
+        window.windowTitle() == "M2MConvertor - renamed.m2ms", "Save As updates the title to the new filename");
     require(QDir::setCurrent(previous), "restore the working directory after saving");
 }
 
@@ -689,7 +706,11 @@ void testReactionWorkflow(MainWindow& window, const QString& screenshot) {
             restoredEditor->findChild<QSpinBox*>("matrixDimensionEdit")->value() == 0,
             "a dimension draft alone triggers the warning and is cleared");
     }
-    dimension->setValue(1); numericEdit->setFocus(); QTest::keyClick(numericEdit, Qt::Key_Return);
+    dimension->setValue(1);
+    require(MainWindowTestAccess::save(window, temporary.filePath("dimension.m2ms")), "save an unbuilt matrix draft");
+    numericEdit->setFocus(); QTest::keyClick(numericEdit, Qt::Key_Return);
+    QApplication::processEvents();
+    require(window.windowTitle() == "M2MConvertor - dimension.m2ms*", "building the saved dimension marks the title modified");
     require(hoverHelp(matrix, 0, 0).startsWith("Пример ввода: ") && hoverHelp(outputs, 0, 1).contains("y1, y2"),
         "Moore matrices show separate edge-input and output examples");
     require(hoverHelp(source->findChild<QTableWidget*>("matrixReference"), 4, 1) == "Не редактируется",
@@ -723,8 +744,11 @@ void testReactionWorkflow(MainWindow& window, const QString& screenshot) {
     source->findChild<QPushButton*>("acceptMatrixButton")->click();
     require(source->toJson().value("matrixAccepted").toBool(), "matrix is checked independently without inheriting final loop");
     auto* graph = source->findChild<AutomatonGraphEditor*>();
+    require(MainWindowTestAccess::save(window, temporary.filePath("graph-draft.m2ms")), "save before drawing the graph");
     graph->createVertex(); graph->createVertex();
-    require(graph->vertices().size() == 2, "graph can exceed task's state count");
+    QApplication::processEvents();
+    require(graph->vertices().size() == 2 && window.windowTitle() == "M2MConvertor - graph-draft.m2ms*",
+        "adding vertices marks the graph draft modified");
     auto data = graph->toJson(); auto vertices = data.value("vertices").toArray();
     auto first = vertices[0].toObject(); first.insert("label", "a0 / y4"); vertices[0] = first;
     data.insert("vertices", vertices);
@@ -866,7 +890,8 @@ void testReactionWorkflow(MainWindow& window, const QString& screenshot) {
         "new start and archive texts follow a live language switch");
     require(hoverHelp(target->findChild<QTableWidget*>("graphReference"), 2, 1) == "Not editable",
         "cell hints remain input examples after a live language switch");
-    require(!MainWindowTestAccess::dirty(window), "translated generated table headings do not create unsaved changes");
+    require(!MainWindowTestAccess::dirty(window) && window.windowTitle() == "M2MConvertor - accepted-work.m2ms",
+        "translated generated table headings do not mark the title modified");
     if (!screenshot.isEmpty()) {
         window.grab().save(screenshot + ".english.png");
         log->grab().save(screenshot + ".log-english.png");
@@ -888,6 +913,8 @@ void testReactionWorkflow(MainWindow& window, const QString& screenshot) {
         logText->toPlainText().contains("Moore — Table") && !logText->toPlainText().contains("Верно."),
         "event history including formatted validation messages is retranslated");
     require(MainWindowTestAccess::html(window).contains("<html lang='en'>"), "HTML report follows selected language");
+    QApplication::processEvents();
+    require(window.windowTitle() == "M2MConvertor - accepted-work.m2ms*", "report input marks the title modified");
     require(QSettings().value("language").toString() == "en", "language preference is saved");
     require(!TranslationManager::instance().setLocale("fr", false).ok() && settingsMenu->title() == "Settings", "unsupported locale leaves active translation intact");
     russian->trigger(); QApplication::processEvents();
@@ -1302,20 +1329,34 @@ void testUnsavedChanges() {
         });
     };
     start();
-    require(!MainWindowTestAccess::dirty(window), "new untouched work is clean");
+    const QString draftTitle = "M2MConvertor - variant-7.m2ms";
+    const QString savedTitle = "M2MConvertor - work.m2ms";
+    require(!MainWindowTestAccess::dirty(window) && window.windowTitle() == draftTitle,
+        "new untouched work shows the suggested filename without an asterisk");
     answer(QMessageBox::Cancel); MainWindowTestAccess::back(window); QApplication::processEvents();
-    require(questions == 0 && window.findChild<QStackedWidget*>()->currentIndex() == 0,
-        "returning from untouched work does not warn");
+    require(questions == 0 && window.findChild<QStackedWidget*>()->currentIndex() == 0 &&
+        !window.windowTitle().contains(".m2ms"), "returning from untouched work restores the landing title");
     start();
     TranslationManager::instance().setLocale("en", false); QApplication::processEvents();
     window.findChild<AutomatonEditor*>("sourceEditor")->findChild<HintSplitter*>("tableAssignment")->setExpanded(false);
-    require(!MainWindowTestAccess::dirty(window), "language and hint layout changes do not mark answers modified");
+    require(!MainWindowTestAccess::dirty(window) && window.windowTitle() == draftTitle,
+        "language and hint layout changes do not mark answers modified");
     TranslationManager::instance().setLocale("ru_RU", false);
     MainWindowTestAccess::acceptCounts(window);
+    QApplication::processEvents();
+    require(window.windowTitle() == draftTitle + "*", "adding the initial table marks the draft title modified");
     QTemporaryDir temporary; const auto path = temporary.filePath("work.m2ms");
-    require(MainWindowTestAccess::save(window, path) && !MainWindowTestAccess::dirty(window), "successful save establishes a clean baseline");
+    require(MainWindowTestAccess::save(window, path) && !MainWindowTestAccess::dirty(window) &&
+        window.windowTitle() == savedTitle, "successful save displays the filename and clears the asterisk");
     window.activateWindow(); QApplication::processEvents();
-    auto* table = window.findChild<AutomatonEditor*>("sourceEditor")->findChild<QTableWidget*>("transitionTable");
+    auto* source = window.findChild<AutomatonEditor*>("sourceEditor");
+    source->findChild<QPushButton*>("changeTableCountsButton")->click();
+    QApplication::processEvents();
+    require(window.windowTitle() == savedTitle && !MainWindowTestAccess::dirty(window),
+        "opening the count form with saved counts keeps the title clean");
+    source->findChild<QPushButton*>("configureTableButton")->click();
+    window.activateWindow(); QApplication::processEvents();
+    auto* table = source->findChild<QTableWidget*>("transitionTable");
     table->editItem(table->item(4, 0)); QApplication::processEvents();
     auto* edit = table->findChild<QLineEdit*>(); require(edit, "pending cell editor opens");
     edit->setText("x8"); edit->setFocus();
@@ -1326,6 +1367,12 @@ void testUnsavedChanges() {
     require(ProgressStore::read(path, &quickSaved).ok() && !MainWindowTestAccess::dirty(window) &&
         quickSaved.value("source").toObject().value("table").toArray()[4].toArray()[0].toString() == "x8",
         "Save shortcut commits the active editor and writes the existing work file");
+    table->item(4, 0)->setText("x7");
+    QApplication::processEvents();
+    require(window.windowTitle() == savedTitle + "*", "editing the saved table adds an asterisk");
+    table->item(4, 0)->setText("x8");
+    QApplication::processEvents();
+    require(window.windowTitle() == savedTitle, "restoring the saved value clears the asterisk");
     table->editItem(table->item(4, 0)); QApplication::processEvents();
     edit = nullptr;
     for (auto* candidate : table->findChildren<QLineEdit*>())
@@ -1333,7 +1380,8 @@ void testUnsavedChanges() {
     require(edit, "cell editor reopens after quick save");
     edit->setText("x9"); edit->setFocus();
     answer(QMessageBox::Cancel); require(!window.close(), "Cancel prevents closing dirty work"); QApplication::processEvents();
-    require(questions == 1 && table->item(4, 0)->text() == "x9" && MainWindowTestAccess::dirty(window),
+    require(questions == 1 && table->item(4, 0)->text() == "x9" && MainWindowTestAccess::dirty(window) &&
+        window.windowTitle() == savedTitle + "*",
         "closing commits the active cell before checking unsaved changes");
     answer(QMessageBox::Cancel); MainWindowTestAccess::back(window); QApplication::processEvents();
     require(questions == 2 && window.findChild<QStackedWidget*>()->currentIndex() == 1,
@@ -1349,7 +1397,8 @@ void testUnsavedChanges() {
     start(); MainWindowTestAccess::acceptCounts(window);
     require(!MainWindowTestAccess::save(window, temporary.filePath("missing/work.m2ms")), "unwritable destination returns failure");
     answer(QMessageBox::Save); require(!window.close(), "save failure prevents closing"); QApplication::processEvents();
-    require(MainWindowTestAccess::dirty(window), "failed save retains the unsaved state");
+    require(MainWindowTestAccess::dirty(window) && window.windowTitle().endsWith('*'),
+        "failed save retains the unsaved state and asterisk");
     answer(QMessageBox::Discard); MainWindowTestAccess::back(window); QApplication::processEvents();
     require(window.findChild<QStackedWidget*>()->currentIndex() == 0, "Discard returns to selection");
     start(); MainWindowTestAccess::acceptCounts(window);

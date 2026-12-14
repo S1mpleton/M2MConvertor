@@ -47,6 +47,7 @@ protected:
 signals:
     void completedChanged(bool completed);
     void answersEdited();
+    void progressChanged();
     void feedbackRequested(const Result& result);
 
 private:
